@@ -150,10 +150,6 @@ export default function App() {
         toPhoneNumber: mode === 'phone' ? phoneNumber.trim() : undefined,
         fromCallerId: settings.fromCallerId || undefined,
       });
-
-      if (mode === 'demo') {
-        await manager.setSpeaker(true);
-      }
     } catch (err) {
       stopTimer();
       setInCall(false);

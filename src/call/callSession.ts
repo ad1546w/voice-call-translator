@@ -272,7 +272,13 @@ export class CallSession {
   private handleClientControlMessage(raw: string): void {
     try {
       const msg = JSON.parse(raw) as Record<string, unknown>;
-      if (msg.type === 'mute') {
+      if (msg.type === 'audio' && typeof msg.data === 'string') {
+        if (this.isMuted) return;
+        const pcmBuf = Buffer.from(msg.data, 'base64');
+        if (pcmBuf.byteLength > 0) {
+          this.outboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);
+        }
+      } else if (msg.type === 'mute') {
         this.isMuted = Boolean(msg.muted);
         this.sendClientControl({ type: 'mute_ack', muted: this.isMuted });
       } else if (msg.type === 'hangup') {

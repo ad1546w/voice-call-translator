@@ -24,6 +24,7 @@ declare class LinguaAudioNativeModule extends NativeModule<LinguaAudioEvents> {
     callId: string,
     handle: string,
     useCallKit: boolean,
+    defaultToSpeaker: boolean,
   ): Promise<void>;
   reportCallConnected(): Promise<void>;
   stopCallAudio(): Promise<void>;
@@ -44,6 +45,7 @@ export async function startCallAudio(params: {
   callId: string;
   handle: string;
   useCallKit: boolean;
+  defaultToSpeaker: boolean;
 }): Promise<void> {
   if (!nativeModule) {
     throw new Error(
@@ -54,6 +56,7 @@ export async function startCallAudio(params: {
     params.callId,
     params.handle,
     params.useCallKit,
+    params.defaultToSpeaker,
   );
 }
 

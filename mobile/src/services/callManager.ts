@@ -16,7 +16,7 @@ import type {
   TranscriptItem,
   TranslationDirection,
 } from '../types';
-import { arrayBufferToBase64, base64ToUint8Array } from '../utils/base64';
+import { arrayBufferToBase64 } from '../utils/base64';
 import { buildClientWsUrl, createCall, hangupCallApi } from './api';
 
 export interface CallManagerCallbacks {
@@ -80,6 +80,7 @@ export class MobileCallManager {
       callId: created.callId,
       handle: params.toPhoneNumber || 'LinguaCall Demo',
       useCallKit: params.mode === 'phone',
+      defaultToSpeaker: params.mode === 'demo',
     });
 
     this.micSub = addMicAudioListener((event) => {
@@ -87,8 +88,8 @@ export class MobileCallManager {
       if (this.isMuted || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return;
       }
-      const bytes = base64ToUint8Array(event.pcmBase64);
-      this.ws.send(bytes);
+      // Send base64 PCM16 frame over JSON for 100% reliable React Native iOS WS framing
+      this.ws.send(JSON.stringify({ type: 'audio', data: event.pcmBase64 }));
     });
 
     this.sysSub = addSystemCallEventListener((event) => {

@@ -21,8 +21,13 @@ public class LinguaAudioModule: Module {
 
     Events("onMicAudio", "onSystemCallEvent")
 
-    AsyncFunction("startCallAudio") { (callId: String, handle: String, useCallKit: Bool) in
-      try self.callEngine.start(callId: callId, handle: handle, useCallKit: useCallKit)
+    AsyncFunction("startCallAudio") { (callId: String, handle: String, useCallKit: Bool, defaultToSpeaker: Bool) in
+      try self.callEngine.start(
+        callId: callId,
+        handle: handle,
+        useCallKit: useCallKit,
+        defaultToSpeaker: defaultToSpeaker
+      )
     }
 
     AsyncFunction("reportCallConnected") {
@@ -53,26 +58,24 @@ public class LinguaAudioModule: Module {
 
 private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
   private let audioQueue = DispatchQueue(label: "com.linguacall.audio.queue")
+  private let captureLock = NSLock()
   private let onMicAudio: (String, Double) -> Void
   private let onSystemCallEvent: ([String: Any]) -> Void
 
   private var engine: AVAudioEngine?
   private var playerNode: AVAudioPlayerNode?
-  private var converter: AVAudioConverter?
   private var isRunning = false
   private var isMuted = false
+  private var speakerEnabled = false
+  private var pendingSamples: [Int16] = []
 
   // CallKit objects for lock-screen keepalive & native call audio priority
   private let callController = CXCallController()
   private var provider: CXProvider?
   private var activeCallUUID: UUID?
 
-  private let captureFormat = AVAudioFormat(
-    commonFormat: .pcmFormatInt16,
-    sampleRate: 16000,
-    channels: 1,
-    interleaved: true
-  )!
+  private let targetCaptureRate: Double = 16000.0
+  private let captureFrameSamples: Int = 320 // 20ms @ 16kHz
 
   private let playbackFormat = AVAudioFormat(
     commonFormat: .pcmFormatFloat32,
@@ -99,13 +102,70 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
     let cxProvider = CXProvider(configuration: config)
     cxProvider.setDelegate(self, queue: nil)
     self.provider = cxProvider
+
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAudioRouteChange(_:)),
+      name: AVAudioSession.routeChangeNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleEngineConfigChange(_:)),
+      name: .AVAudioEngineConfigurationChange,
+      object: nil
+    )
   }
 
-  func start(callId: String, handle: String, useCallKit: Bool) throws {
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
+
+  private func ensureMicrophonePermission() throws {
+    let session = AVAudioSession.sharedInstance()
+    switch session.recordPermission {
+    case .granted:
+      return
+    case .denied:
+      throw NSError(
+        domain: "LinguaAudio",
+        code: -2,
+        userInfo: [
+          NSLocalizedDescriptionKey: "麦克风权限被拒绝，请在 iPhone「设置 → LinguaCall」中开启麦克风权限。"
+        ]
+      )
+    case .undetermined:
+      let semaphore = DispatchSemaphore(value: 0)
+      var granted = false
+      session.requestRecordPermission { ok in
+        granted = ok
+        semaphore.signal()
+      }
+      semaphore.wait()
+      if !granted {
+        throw NSError(
+          domain: "LinguaAudio",
+          code: -2,
+          userInfo: [
+            NSLocalizedDescriptionKey: "未授予麦克风权限，无法采集语音。"
+          ]
+        )
+      }
+    @unknown default:
+      return
+    }
+  }
+
+  func start(callId: String, handle: String, useCallKit: Bool, defaultToSpeaker: Bool) throws {
+    try ensureMicrophonePermission()
+
     try audioQueue.sync {
       self.stopLocked()
       self.isMuted = false
-      try self.configureAudioSession()
+      self.speakerEnabled = defaultToSpeaker
+      self.pendingSamples.removeAll(keepingCapacity: true)
+
+      try self.configureAudioSession(defaultToSpeaker: defaultToSpeaker)
 
       if useCallKit {
         let uuid = UUID(uuidString: callId) ?? UUID()
@@ -140,15 +200,20 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
   }
 
   func setMuted(_ muted: Bool) {
-    audioQueue.async {
-      self.isMuted = muted
-    }
+    captureLock.lock()
+    self.isMuted = muted
+    captureLock.unlock()
   }
 
   func setSpeakerphone(_ enabled: Bool) throws {
     try audioQueue.sync {
+      self.speakerEnabled = enabled
       let session = AVAudioSession.sharedInstance()
       try session.overrideOutputAudioPort(enabled ? .speaker : .none)
+      if self.isRunning, let engine = self.engine, !engine.isRunning {
+        try? engine.start()
+        self.playerNode?.play()
+      }
     }
   }
 
@@ -159,6 +224,9 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
 
     audioQueue.async {
       guard self.isRunning, let player = self.playerNode else { return }
+      if let engine = self.engine, !engine.isRunning {
+        try? engine.start()
+      }
       let frameCount = UInt32(data.count / 2)
       guard
         let pcmBuffer = AVAudioPCMBuffer(
@@ -195,102 +263,145 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
     }
   }
 
-  private func configureAudioSession() throws {
+  private func configureAudioSession(defaultToSpeaker: Bool) throws {
     let session = AVAudioSession.sharedInstance()
-    try session.setCategory(
-      .playAndRecord,
-      mode: .voiceChat,
-      options: [.allowBluetooth, .allowBluetoothA2DP]
-    )
+    var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
+    if defaultToSpeaker {
+      options.insert(.defaultToSpeaker)
+    }
+    try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
     try session.setPreferredSampleRate(48000)
     try session.setPreferredIOBufferDuration(0.02)
     try session.setActive(true)
+    if defaultToSpeaker {
+      try? session.overrideOutputAudioPort(.speaker)
+    }
   }
 
   private func startAudioEngineLocked() throws {
     let audioEngine = AVAudioEngine()
     let player = AVAudioPlayerNode()
 
-    let inputNode = audioEngine.inputNode
-    // Enable Apple hardware acoustic echo cancellation (Voice Processing I/O)
-    do {
-      try inputNode.setVoiceProcessingEnabled(true)
-    } catch {
-      NSLog("[LinguaAudio] Voice processing unavailable: \(error.localizedDescription)")
-    }
-
     audioEngine.attach(player)
     audioEngine.connect(player, to: audioEngine.mainMixerNode, format: self.playbackFormat)
+    // Touch mainMixerNode -> outputNode to ensure full render graph is initialized
+    _ = audioEngine.outputNode
 
-    let inputFormat = inputNode.outputFormat(forBus: 0)
-    guard let audioConverter = AVAudioConverter(from: inputFormat, to: self.captureFormat) else {
-      throw NSError(
-        domain: "LinguaAudio",
-        code: -1,
-        userInfo: [NSLocalizedDescriptionKey: "Failed to create 16kHz PCM audio converter"]
-      )
+    let inputNode = audioEngine.inputNode
+    // Passing format: nil automatically tracks hardware native input format cleanly on all iPhones
+    inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+      self?.processCapturedBufferSync(buffer)
     }
 
-    self.converter = audioConverter
     self.engine = audioEngine
     self.playerNode = player
-
-    inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-      guard let self = self, self.isRunning, !self.isMuted else { return }
-      self.processCapturedBuffer(buffer)
-    }
 
     audioEngine.prepare()
     try audioEngine.start()
     player.play()
+    self.captureLock.lock()
     self.isRunning = true
+    self.captureLock.unlock()
   }
 
-  private func processCapturedBuffer(_ inputBuffer: AVAudioPCMBuffer) {
-    guard let converter = self.converter else { return }
-
-    let ratio = self.captureFormat.sampleRate / inputBuffer.format.sampleRate
-    let outCapacity = AVAudioFrameCount(ceil(Double(inputBuffer.frameLength) * ratio)) + 16
-    guard let outBuffer = AVAudioPCMBuffer(
-      pcmFormat: self.captureFormat,
-      frameCapacity: outCapacity
-    ) else {
+  /**
+   * Pure Swift linear downsampler executed synchronously inside the audio tap callback
+   * (so AVAudioPCMBuffer memory is never read after reuse): converts any hardware Float32
+   * input buffer (e.g. 48kHz/44.1kHz) into 16kHz 16-bit signed mono PCM frames (20ms / 320 samples).
+   */
+  private func processCapturedBufferSync(_ inputBuffer: AVAudioPCMBuffer) {
+    let frameLen = Int(inputBuffer.frameLength)
+    guard frameLen > 0, let channelData = inputBuffer.floatChannelData?[0] else {
       return
     }
 
-    var inputConsumed = false
-    var convertError: NSError?
-    let status = converter.convert(to: outBuffer, error: &convertError) { _, outStatus in
-      if inputConsumed {
-        outStatus.pointee = .noDataNow
-        return nil
+    let inRate = inputBuffer.format.sampleRate
+    guard inRate > 0 else { return }
+
+    self.captureLock.lock()
+    guard self.isRunning, !self.isMuted else {
+      self.captureLock.unlock()
+      return
+    }
+
+    let ratio = inRate / self.targetCaptureRate
+    var readPos: Double = 0.0
+    var sumSq: Double = 0.0
+    var producedCount: Int = 0
+
+    while readPos < Double(frameLen) {
+      let idx0 = Int(readPos)
+      let idx1 = min(idx0 + 1, frameLen - 1)
+      let frac = Float(readPos - Double(idx0))
+      let sample = channelData[idx0] + (channelData[idx1] - channelData[idx0]) * frac
+      let dSample = Double(sample)
+      sumSq += dSample * dSample
+      producedCount += 1
+
+      let clamped = max(-1.0, min(1.0, sample))
+      let int16Sample: Int16 = clamped < 0
+        ? Int16(max(-32768, Int(round(clamped * 32768.0))))
+        : Int16(min(32767, Int(round(clamped * 32767.0))))
+      self.pendingSamples.append(int16Sample)
+      readPos += ratio
+    }
+
+    let rms = sqrt(sumSq / Double(max(1, producedCount)))
+    var readyFrames: [String] = []
+
+    while self.pendingSamples.count >= self.captureFrameSamples {
+      let frame = Array(self.pendingSamples.prefix(self.captureFrameSamples))
+      self.pendingSamples.removeFirst(self.captureFrameSamples)
+
+      let b64 = frame.withUnsafeBytes { rawPtr -> String in
+        guard let base = rawPtr.baseAddress else { return "" }
+        return Data(bytes: base, count: rawPtr.count).base64EncodedString()
       }
-      inputConsumed = true
-      outStatus.pointee = .haveData
-      return inputBuffer
+      if !b64.isEmpty {
+        readyFrames.append(b64)
+      }
     }
+    self.captureLock.unlock()
 
-    guard status != .error, convertError == nil, outBuffer.frameLength > 0 else {
-      return
+    for b64 in readyFrames {
+      self.onMicAudio(b64, rms)
     }
+  }
 
-    guard let int16Ptr = outBuffer.int16ChannelData?[0] else { return }
-    let frameCount = Int(outBuffer.frameLength)
-
-    var sumSq: Double = 0
-    for i in 0..<frameCount {
-      let normalized = Double(int16Ptr[i]) / 32768.0
-      sumSq += normalized * normalized
+  @objc private func handleAudioRouteChange(_ notification: Notification) {
+    audioQueue.async {
+      guard self.isRunning, let engine = self.engine else { return }
+      if !engine.isRunning {
+        try? engine.start()
+        self.playerNode?.play()
+      }
     }
-    let rms = sqrt(sumSq / Double(max(1, frameCount)))
+  }
 
-    let byteCount = frameCount * MemoryLayout<Int16>.size
-    let data = Data(bytes: int16Ptr, count: byteCount)
-    self.onMicAudio(data.base64EncodedString(), rms)
+  @objc private func handleEngineConfigChange(_ notification: Notification) {
+    audioQueue.async {
+      guard self.isRunning else { return }
+      if let engine = self.engine {
+        engine.inputNode.removeTap(onBus: 0)
+        self.playerNode?.stop()
+        engine.stop()
+      }
+      self.engine = nil
+      self.playerNode = nil
+      do {
+        try self.configureAudioSession(defaultToSpeaker: self.speakerEnabled)
+        try self.startAudioEngineLocked()
+      } catch {
+        NSLog("[LinguaAudio] Failed to restart engine after config change: \(error.localizedDescription)")
+      }
+    }
   }
 
   private func stopLocked() {
+    self.captureLock.lock()
     self.isRunning = false
+    self.pendingSamples.removeAll(keepingCapacity: false)
+    self.captureLock.unlock()
 
     if let engine = self.engine {
       engine.inputNode.removeTap(onBus: 0)
@@ -299,7 +410,6 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
     }
     self.engine = nil
     self.playerNode = nil
-    self.converter = nil
 
     if let uuid = self.activeCallUUID {
       self.activeCallUUID = nil
@@ -335,7 +445,7 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
 
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
     audioQueue.async {
-      if let engine = self.engine, !engine.isRunning {
+      if self.isRunning, let engine = self.engine, !engine.isRunning {
         try? engine.start()
         self.playerNode?.play()
       }

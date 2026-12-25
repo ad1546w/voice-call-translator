@@ -9,6 +9,8 @@ const els = {
   remoteLangSelect: document.getElementById('remoteLangSelect'),
   swapLangBtn: document.getElementById('swapLangBtn'),
   providerSelect: document.getElementById('providerSelect'),
+  tokenRow: document.getElementById('tokenRow'),
+  accessTokenInput: document.getElementById('accessTokenInput'),
   noticeBanner: document.getElementById('noticeBanner'),
   dialerPanel: document.getElementById('dialerPanel'),
   phoneInputBlock: document.getElementById('phoneInputBlock'),
@@ -134,6 +136,11 @@ async function loadServerConfig() {
     // Auto-select Demo mode if Twilio is not yet configured
     if (!cfg.twilioReady) {
       state.mode = 'demo';
+    }
+    if (cfg.requiresAccessToken) {
+      els.tokenRow.classList.remove('hidden');
+      const savedTok = localStorage.getItem('linguacall_token') || '';
+      if (savedTok) els.accessTokenInput.value = savedTok;
     }
     updateModeUI();
   } catch (err) {
@@ -386,9 +393,17 @@ async function startCall() {
   els.startCallBtn.disabled = true;
 
   try {
+    const accessToken = els.accessTokenInput ? els.accessTokenInput.value.trim() : '';
+    if (accessToken) {
+      localStorage.setItem('linguacall_token', accessToken);
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (accessToken) {
+      headers['X-Access-Token'] = accessToken;
+    }
     const res = await fetch('/api/calls', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         mode: state.mode,
         provider,
@@ -411,8 +426,9 @@ async function startCall() {
     enterInCallView(targetText);
 
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const tokenQuery = accessToken ? `?token=${encodeURIComponent(accessToken)}` : '';
     const ws = new WebSocket(
-      `${wsProto}//${location.host}/ws/client/${encodeURIComponent(data.callId)}`,
+      `${wsProto}//${location.host}/ws/client/${encodeURIComponent(data.callId)}${tokenQuery}`,
     );
     ws.binaryType = 'arraybuffer';
     state.ws = ws;
@@ -473,8 +489,11 @@ async function hangupCall() {
   }
   cleanupCallResources('通话已挂断');
   if (callId) {
+    const accessToken = els.accessTokenInput ? els.accessTokenInput.value.trim() : '';
+    const headers = accessToken ? { 'X-Access-Token': accessToken } : {};
     void fetch(`/api/calls/${encodeURIComponent(callId)}/hangup`, {
       method: 'POST',
+      headers,
     }).catch(() => {});
   }
 }
