@@ -8,8 +8,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accessToken: '',
   myLanguage: 'zh-CN',
   remoteLanguage: 'en-US',
-  provider: 'openai',
+  provider: 'gemini',
   fromCallerId: '',
+  clonedVoiceId: '',
+  clonedVoiceName: '',
 };
 
 export async function loadAppSettings(): Promise<AppSettings> {

@@ -32,6 +32,10 @@ declare class LinguaAudioNativeModule extends NativeModule<LinguaAudioEvents> {
   clearPlayback(): void;
   setMuted(muted: boolean): void;
   setSpeakerphone(enabled: boolean): Promise<void>;
+  startClipRecording(studioRaw: boolean): Promise<void>;
+  stopClipRecording(): Promise<{ audioBase64: string; mimeType: string }>;
+  playAudioFileBase64(audioBase64: string, mimeType: string): Promise<void>;
+  stopAudioFilePlayback(): void;
 }
 
 const nativeModule =
@@ -85,6 +89,35 @@ export function setNativeMuted(muted: boolean): void {
 export async function setSpeakerphone(enabled: boolean): Promise<void> {
   if (!nativeModule) return;
   await nativeModule.setSpeakerphone(enabled);
+}
+
+export async function startClipRecording(studioRaw: boolean): Promise<void> {
+  if (!nativeModule) {
+    throw new Error('原生音频模块 LinguaAudio 不可用');
+  }
+  await nativeModule.startClipRecording(studioRaw);
+}
+
+export async function stopClipRecording(): Promise<{
+  audioBase64: string;
+  mimeType: string;
+}> {
+  if (!nativeModule) {
+    throw new Error('原生音频模块 LinguaAudio 不可用');
+  }
+  return nativeModule.stopClipRecording();
+}
+
+export async function playAudioFileBase64(
+  audioBase64: string,
+  mimeType: string,
+): Promise<void> {
+  if (!nativeModule || !audioBase64) return;
+  await nativeModule.playAudioFileBase64(audioBase64, mimeType);
+}
+
+export function stopAudioFilePlayback(): void {
+  nativeModule?.stopAudioFilePlayback();
 }
 
 export function addMicAudioListener(

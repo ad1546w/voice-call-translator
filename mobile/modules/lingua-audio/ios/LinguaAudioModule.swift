@@ -53,10 +53,28 @@ public class LinguaAudioModule: Module {
     AsyncFunction("setSpeakerphone") { (enabled: Bool) in
       try self.callEngine.setSpeakerphone(enabled)
     }
+
+    // High-fidelity clip recording (for 20s voice cloning or push-to-talk)
+    AsyncFunction("startClipRecording") { (studioRaw: Bool) in
+      try self.callEngine.startClipRecording(studioRaw: studioRaw)
+    }
+
+    AsyncFunction("stopClipRecording") { () -> [String: String] in
+      return try self.callEngine.stopClipRecording()
+    }
+
+    // Native MP3/WAV playback for "Speak For Me" cloned voice output
+    AsyncFunction("playAudioFileBase64") { (audioBase64: String, mimeType: String, promise: Promise) in
+      self.callEngine.playAudioFileBase64(audioBase64, mimeType: mimeType, promise: promise)
+    }
+
+    Function("stopAudioFilePlayback") {
+      self.callEngine.stopAudioFilePlayback()
+    }
   }
 }
 
-private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
+private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate, AVAudioPlayerDelegate {
   private let audioQueue = DispatchQueue(label: "com.linguacall.audio.queue")
   private let captureLock = NSLock()
   private let onMicAudio: (String, Double) -> Void
@@ -68,6 +86,15 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
   private var isMuted = false
   private var speakerEnabled = false
   private var pendingSamples: [Int16] = []
+
+  // Clip recording (voice clone sample / push-to-talk) & file playback (cloned voice MP3/WAV)
+  private var clipRecorder: AVAudioRecorder?
+  private var clipFileURL: URL?
+  private var isRecordingPttFromEngine = false
+  private var pttCapturedSamples: [Int16] = []
+  private var filePlayer: AVAudioPlayer?
+  private var filePlayerURL: URL?
+  private var filePlaybackPromise: Promise?
 
   // CallKit objects for lock-screen keepalive & native call audio priority
   private let callController = CXCallController()
@@ -217,6 +244,236 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
     }
   }
 
+  // MARK: - High-Fidelity Clip Recording (Voice Clone Sample & Push-to-Talk)
+
+  func startClipRecording(studioRaw: Bool) throws {
+    try ensureMicrophonePermission()
+
+    try audioQueue.sync {
+      // If AVAudioEngine is already running (e.g. push-to-talk during Copilot listening),
+      // capture directly from the live engine tap to avoid dual-recorder audio session conflict.
+      if self.isRunning && !studioRaw {
+        self.captureLock.lock()
+        self.pttCapturedSamples.removeAll(keepingCapacity: true)
+        self.isRecordingPttFromEngine = true
+        self.captureLock.unlock()
+        return
+      }
+
+      self.clipRecorder?.stop()
+      self.clipRecorder = nil
+      if let oldUrl = self.clipFileURL {
+        try? FileManager.default.removeItem(at: oldUrl)
+        self.clipFileURL = nil
+      }
+
+      if !self.isRunning {
+        let session = AVAudioSession.sharedInstance()
+        let mode: AVAudioSession.Mode = studioRaw ? .measurement : .default
+        try session.setCategory(
+          .playAndRecord,
+          mode: mode,
+          options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+        )
+        try session.setActive(true)
+      }
+
+      let fileURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("linguacall_clip_\(UUID().uuidString).m4a")
+      let settings: [String: Any] = [
+        AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+        AVSampleRateKey: 44100.0,
+        AVNumberOfChannelsKey: 1,
+        AVEncoderBitRateKey: 128000,
+        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+      ]
+
+      let recorder = try AVAudioRecorder(url: fileURL, settings: settings)
+      recorder.prepareToRecord()
+      guard recorder.record() else {
+        throw NSError(
+          domain: "LinguaAudio",
+          code: -3,
+          userInfo: [NSLocalizedDescriptionKey: "无法启动麦克风录音"]
+        )
+      }
+      self.clipRecorder = recorder
+      self.clipFileURL = fileURL
+    }
+  }
+
+  private func buildWavData(samples: [Int16], sampleRate: UInt32) -> Data {
+    let dataSize = UInt32(samples.count * MemoryLayout<Int16>.size)
+    let riffSize = 36 + dataSize
+    let byteRate = sampleRate * 2
+    var header = Data(capacity: 44 + Int(dataSize))
+
+    func appendU32(_ val: UInt32) {
+      var le = val.littleEndian
+      withUnsafeBytes(of: &le) { header.append(contentsOf: $0) }
+    }
+    func appendU16(_ val: UInt16) {
+      var le = val.littleEndian
+      withUnsafeBytes(of: &le) { header.append(contentsOf: $0) }
+    }
+
+    header.append(contentsOf: "RIFF".utf8)
+    appendU32(riffSize)
+    header.append(contentsOf: "WAVE".utf8)
+    header.append(contentsOf: "fmt ".utf8)
+    appendU32(16)
+    appendU16(1) // PCM
+    appendU16(1) // mono
+    appendU32(sampleRate)
+    appendU32(byteRate)
+    appendU16(2) // blockAlign
+    appendU16(16) // bitsPerSample
+    header.append(contentsOf: "data".utf8)
+    appendU32(dataSize)
+
+    samples.withUnsafeBytes { rawPtr in
+      if let base = rawPtr.baseAddress {
+        header.append(contentsOf: UnsafeRawBufferPointer(start: base, count: rawPtr.count))
+      }
+    }
+    return header
+  }
+
+  func stopClipRecording() throws -> [String: String] {
+    return try audioQueue.sync {
+      self.captureLock.lock()
+      let wasEnginePtt = self.isRecordingPttFromEngine
+      let captured = wasEnginePtt ? self.pttCapturedSamples : []
+      self.isRecordingPttFromEngine = false
+      self.pttCapturedSamples.removeAll(keepingCapacity: false)
+      self.captureLock.unlock()
+
+      if wasEnginePtt {
+        let wavData = self.buildWavData(samples: captured, sampleRate: 16000)
+        return [
+          "audioBase64": wavData.base64EncodedString(),
+          "mimeType": "audio/wav"
+        ]
+      }
+
+      guard let recorder = self.clipRecorder, let fileURL = self.clipFileURL else {
+        throw NSError(
+          domain: "LinguaAudio",
+          code: -4,
+          userInfo: [NSLocalizedDescriptionKey: "当前没有进行中的录音"]
+        )
+      }
+      recorder.stop()
+      self.clipRecorder = nil
+      self.clipFileURL = nil
+
+      let data = try Data(contentsOf: fileURL)
+      try? FileManager.default.removeItem(at: fileURL)
+
+      if !self.isRunning {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      }
+
+      return [
+        "audioBase64": data.base64EncodedString(),
+        "mimeType": "audio/mp4"
+      ]
+    }
+  }
+
+  // MARK: - Native MP3/WAV File Playback ("Speak For Me")
+
+  func playAudioFileBase64(_ audioBase64: String, mimeType: String, promise: Promise) {
+    guard let data = Data(base64Encoded: audioBase64), !data.isEmpty else {
+      promise.resolve(nil)
+      return
+    }
+
+    audioQueue.async {
+      self.stopAudioFilePlaybackLocked()
+
+      let ext = mimeType.lowercased().contains("wav") ? "wav" : "mp3"
+      let fileURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("linguacall_speak_\(UUID().uuidString).\(ext)")
+
+      do {
+        try data.write(to: fileURL)
+        let session = AVAudioSession.sharedInstance()
+        if !self.isRunning {
+          try session.setCategory(
+            .playAndRecord,
+            mode: .default,
+            options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+          )
+          try session.setActive(true)
+        }
+        try? session.overrideOutputAudioPort(.speaker)
+
+        let player = try AVAudioPlayer(contentsOf: fileURL)
+        player.delegate = self
+        player.volume = 1.0
+        player.prepareToPlay()
+        self.filePlayer = player
+        self.filePlayerURL = fileURL
+        self.filePlaybackPromise = promise
+
+        if !player.play() {
+          self.finishFilePlaybackLocked()
+        }
+      } catch {
+        try? FileManager.default.removeItem(at: fileURL)
+        promise.reject("PLAYBACK_ERROR", error.localizedDescription)
+      }
+    }
+  }
+
+  func stopAudioFilePlayback() {
+    audioQueue.async {
+      self.stopAudioFilePlaybackLocked()
+    }
+  }
+
+  private func stopAudioFilePlaybackLocked() {
+    if let player = self.filePlayer {
+      player.stop()
+      self.filePlayer = nil
+    }
+    if let url = self.filePlayerURL {
+      try? FileManager.default.removeItem(at: url)
+      self.filePlayerURL = nil
+    }
+    if let promise = self.filePlaybackPromise {
+      self.filePlaybackPromise = nil
+      promise.resolve(nil)
+    }
+  }
+
+  private func finishFilePlaybackLocked() {
+    self.filePlayer = nil
+    if let url = self.filePlayerURL {
+      try? FileManager.default.removeItem(at: url)
+      self.filePlayerURL = nil
+    }
+    if let promise = self.filePlaybackPromise {
+      self.filePlaybackPromise = nil
+      promise.resolve(nil)
+    }
+  }
+
+  func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    audioQueue.async {
+      self.finishFilePlaybackLocked()
+    }
+  }
+
+  func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+    audioQueue.async {
+      self.finishFilePlaybackLocked()
+    }
+  }
+
+  // MARK: - Realtime PCM24k Playback
+
   func enqueuePcm24kBase64(_ base64String: String) {
     guard let data = Data(base64Encoded: base64String), data.count >= 2 else {
       return
@@ -284,11 +541,9 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
 
     audioEngine.attach(player)
     audioEngine.connect(player, to: audioEngine.mainMixerNode, format: self.playbackFormat)
-    // Touch mainMixerNode -> outputNode to ensure full render graph is initialized
     _ = audioEngine.outputNode
 
     let inputNode = audioEngine.inputNode
-    // Passing format: nil automatically tracks hardware native input format cleanly on all iPhones
     inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
       self?.processCapturedBufferSync(buffer)
     }
@@ -304,11 +559,6 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
     self.captureLock.unlock()
   }
 
-  /**
-   * Pure Swift linear downsampler executed synchronously inside the audio tap callback
-   * (so AVAudioPCMBuffer memory is never read after reuse): converts any hardware Float32
-   * input buffer (e.g. 48kHz/44.1kHz) into 16kHz 16-bit signed mono PCM frames (20ms / 320 samples).
-   */
   private func processCapturedBufferSync(_ inputBuffer: AVAudioPCMBuffer) {
     let frameLen = Int(inputBuffer.frameLength)
     guard frameLen > 0, let channelData = inputBuffer.floatChannelData?[0] else {
@@ -342,7 +592,11 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
       let int16Sample: Int16 = clamped < 0
         ? Int16(max(-32768, Int(round(clamped * 32768.0))))
         : Int16(min(32767, Int(round(clamped * 32767.0))))
-      self.pendingSamples.append(int16Sample)
+      if self.isRecordingPttFromEngine {
+        self.pttCapturedSamples.append(int16Sample)
+      } else {
+        self.pendingSamples.append(int16Sample)
+      }
       readPos += ratio
     }
 
@@ -400,8 +654,18 @@ private final class LinguaCallAudioEngine: NSObject, CXProviderDelegate {
   private func stopLocked() {
     self.captureLock.lock()
     self.isRunning = false
+    self.isRecordingPttFromEngine = false
+    self.pttCapturedSamples.removeAll(keepingCapacity: false)
     self.pendingSamples.removeAll(keepingCapacity: false)
     self.captureLock.unlock()
+
+    self.stopAudioFilePlaybackLocked()
+    self.clipRecorder?.stop()
+    self.clipRecorder = nil
+    if let url = self.clipFileURL {
+      try? FileManager.default.removeItem(at: url)
+      self.clipFileURL = nil
+    }
 
     if let engine = self.engine {
       engine.inputNode.removeTap(onBus: 0)

@@ -13,6 +13,7 @@ import type {
   AIProviderName,
   CallMode,
   CallState,
+  CopilotSuggestion,
   TranscriptItem,
   TranslationDirection,
 } from '../types';
@@ -22,6 +23,7 @@ import { buildClientWsUrl, createCall, hangupCallApi } from './api';
 export interface CallManagerCallbacks {
   onStateChange: (state: CallState, detail: string) => void;
   onTranscript: (item: TranscriptItem) => void;
+  onCopilotSuggestions?: (suggestion: CopilotSuggestion) => void;
   onMicLevel: (rms: number) => void;
   onMuteSync: (muted: boolean) => void;
   onEnded: (reason: string) => void;
@@ -78,9 +80,9 @@ export class MobileCallManager {
     // Start native iOS AVAudioEngine + CallKit (if real phone call)
     await startCallAudio({
       callId: created.callId,
-      handle: params.toPhoneNumber || 'LinguaCall Demo',
+      handle: params.toPhoneNumber || 'LinguaCall',
       useCallKit: params.mode === 'phone',
-      defaultToSpeaker: params.mode === 'demo',
+      defaultToSpeaker: params.mode !== 'phone',
     });
 
     this.micSub = addMicAudioListener((event) => {
@@ -138,6 +140,14 @@ export class MobileCallManager {
         }
       } else if (type === 'transcript') {
         this.handleTranscriptMessage(msg);
+      } else if (type === 'copilot_suggestions') {
+        this.callbacks.onCopilotSuggestions?.({
+          intentSummary: String(msg.intentSummary || ''),
+          warning: msg.warning ? String(msg.warning) : '',
+          replies: Array.isArray(msg.replies)
+            ? (msg.replies as Array<{ zh: string; targetText: string }>)
+            : [],
+        });
       } else if (type === 'clear_audio') {
         clearPlayback();
       } else if (type === 'error') {
@@ -194,6 +204,24 @@ export class MobileCallManager {
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'mute', muted }));
+    }
+  }
+
+  public setListenPaused(paused: boolean): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'pause_listen', paused }));
+    }
+  }
+
+  public notifyCopilotSpoken(originalText: string, translatedText: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: 'copilot_spoken',
+          originalText,
+          translatedText,
+        }),
+      );
     }
   }
 

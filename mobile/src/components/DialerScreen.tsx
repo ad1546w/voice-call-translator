@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   Modal,
@@ -12,12 +13,20 @@ import {
 } from 'react-native';
 import * as Contacts from 'expo-contacts';
 import * as Haptics from 'expo-haptics';
+import {
+  startClipRecording,
+  stopClipRecording,
+} from '../../modules/lingua-audio';
+import { cloneVoiceApi } from '../services/api';
 import type {
   AppSettings,
   CallMode,
   LanguageOption,
   ServerCapabilities,
 } from '../types';
+
+const SAMPLE_SCRIPT_TEXT =
+  '你好，我正在录制我的声音样本，用来在国际通话中替我说流利的英文。今天天气很不错，希望一切沟通顺畅愉快。';
 
 interface DialerScreenProps {
   settings: AppSettings;
@@ -78,6 +87,18 @@ export function DialerScreen({
   >([]);
   const [contactSearch, setContactSearch] = useState('');
 
+  // Voice cloning state
+  const [isRecordingClone, setIsRecordingClone] = useState(false);
+  const [cloneSecondsLeft, setCloneSecondsLeft] = useState(20);
+  const [isCloningUpload, setIsCloningUpload] = useState(false);
+  const cloneTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cloneTimerRef.current) clearInterval(cloneTimerRef.current);
+    };
+  }, []);
+
   const getLangLabel = (code: string) =>
     languages.find((l) => l.code === code)?.label || code;
 
@@ -93,6 +114,83 @@ export function DialerScreen({
   const handleLongPressZero = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     onPhoneChange(phoneNumber + '+');
+  };
+
+  const finishCloneRecording = async () => {
+    if (cloneTimerRef.current) {
+      clearInterval(cloneTimerRef.current);
+      cloneTimerRef.current = null;
+    }
+    setIsRecordingClone(false);
+    setIsCloningUpload(true);
+
+    try {
+      const clip = await stopClipRecording();
+      const result = await cloneVoiceApi({
+        baseUrl: settings.serverUrl,
+        accessToken: settings.accessToken,
+        audioBase64: clip.audioBase64,
+        mimeType: clip.mimeType,
+        referenceText: SAMPLE_SCRIPT_TEXT,
+      });
+      onUpdateSettings({
+        clonedVoiceId: result.voiceId,
+        clonedVoiceName: result.name,
+      });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert(
+        '声音克隆成功',
+        '你的专属克隆音色已保存！开始旁听后点击「替我说」就会用你自己的声音回复。',
+      );
+    } catch (err) {
+      Alert.alert(
+        '声音克隆失败',
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setIsCloningUpload(false);
+    }
+  };
+
+  const toggleCloneRecording = async () => {
+    if (!settings.serverUrl.trim()) {
+      Alert.alert('未配置后端服务器', '请先点右上角「设置」填写你的 Render 服务器地址。');
+      return;
+    }
+    if (capabilities && !capabilities.voiceCloneReady) {
+      Alert.alert(
+        '尚未开启声纹克隆',
+        '请先在云端环境变量中添加 FISH_AUDIO_API_KEY（免费无月租），保存重启后再录制。',
+      );
+      return;
+    }
+
+    if (isRecordingClone) {
+      await finishCloneRecording();
+      return;
+    }
+
+    try {
+      await startClipRecording(true);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      setIsRecordingClone(true);
+      setCloneSecondsLeft(20);
+
+      let sec = 20;
+      cloneTimerRef.current = setInterval(() => {
+        sec -= 1;
+        if (sec <= 0) {
+          void finishCloneRecording();
+        } else {
+          setCloneSecondsLeft(sec);
+        }
+      }, 1000);
+    } catch (err) {
+      Alert.alert(
+        '无法开始录音',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   };
 
   const openContactsPicker = async () => {
@@ -130,6 +228,15 @@ export function DialerScreen({
       )
     : contactsList;
 
+  const effectiveVoiceId =
+    settings.clonedVoiceId || capabilities?.defaultClonedVoiceId || '';
+  const voiceProviderLabel =
+    capabilities?.voiceCloneProvider === 'fishaudio'
+      ? 'Fish Audio'
+      : capabilities?.voiceCloneProvider === 'elevenlabs'
+        ? 'ElevenLabs'
+        : 'AI 默认';
+
   return (
     <ScrollView
       style={styles.container}
@@ -138,11 +245,11 @@ export function DialerScreen({
     >
       {/* Top Header */}
       <View style={styles.header}>
-        <View>
+        <View style={{ flex: 1 }}>
           <Text style={styles.brandTitle}>LinguaCall</Text>
-          <Text style={styles.brandSub}>
+          <Text style={styles.brandSub} numberOfLines={1}>
             {capabilities
-              ? `已连接 · 外显 ${settings.fromCallerId || capabilities.defaultCallerId || '未设置'}`
+              ? `已连接 · ${capabilities.voiceCloneReady ? `${voiceProviderLabel} 声纹就绪` : 'Vertex 语音就绪'}`
               : '请先在右上角配置云端服务器地址'}
           </Text>
         </View>
@@ -151,20 +258,20 @@ export function DialerScreen({
         </Pressable>
       </View>
 
-      {/* Mode Switch */}
+      {/* Mode Switch (3 Modes) */}
       <View style={styles.card}>
         <View style={styles.modeRow}>
           <Pressable
-            style={[styles.modeBtn, mode === 'phone' && styles.modeBtnActive]}
-            onPress={() => onModeChange('phone')}
+            style={[styles.modeBtn, mode === 'copilot' && styles.modeBtnActive]}
+            onPress={() => onModeChange('copilot')}
           >
             <Text
               style={[
                 styles.modeBtnText,
-                mode === 'phone' && styles.modeBtnTextActive,
+                mode === 'copilot' && styles.modeBtnTextActive,
               ]}
             >
-              真实电话 (iOS CallKit)
+              🎧 旁听+替我说
             </Text>
           </Pressable>
           <Pressable
@@ -177,7 +284,20 @@ export function DialerScreen({
                 mode === 'demo' && styles.modeBtnTextActive,
               ]}
             >
-              本地自测
+              🎙️ 本地自测
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.modeBtn, mode === 'phone' && styles.modeBtnActive]}
+            onPress={() => onModeChange('phone')}
+          >
+            <Text
+              style={[
+                styles.modeBtnText,
+                mode === 'phone' && styles.modeBtnTextActive,
+              ]}
+            >
+              📞 真实电话
             </Text>
           </Pressable>
         </View>
@@ -224,27 +344,95 @@ export function DialerScreen({
             <Pressable
               style={[
                 styles.pill,
+                settings.provider === 'gemini' && styles.pillActive,
+              ]}
+              onPress={() => onUpdateSettings({ provider: 'gemini' })}
+            >
+              <Text style={styles.pillText}>Gemini / Vertex</Text>
+            </Pressable>
+            <Pressable
+              style={[
+                styles.pill,
                 settings.provider === 'openai' && styles.pillActive,
               ]}
               onPress={() => onUpdateSettings({ provider: 'openai' })}
             >
               <Text style={styles.pillText}>OpenAI</Text>
             </Pressable>
-            <Pressable
-              style={[
-                styles.pill,
-                settings.provider === 'gemini' && styles.pillActive,
-              ]}
-              onPress={() => onUpdateSettings({ provider: 'gemini' })}
-            >
-              <Text style={styles.pillText}>Gemini</Text>
-            </Pressable>
           </View>
         </View>
       </View>
 
-      {/* Phone Dialer or Demo Info */}
-      {mode === 'phone' ? (
+      {/* Mode-specific Body */}
+      {mode === 'copilot' ? (
+        <View style={styles.card}>
+          <Text style={styles.copilotTitle}>🎧 旁听翻译 + 克隆自己声音替我说</Text>
+          <Text style={styles.copilotDesc}>
+            用主手机开免提打正常电话，本设备放旁边实时出中文翻译和 AI 推荐回复，点按或说中文即可用你的真实声音外放英文回复。
+          </Text>
+
+          <View style={styles.cloneCard}>
+            <View style={styles.cloneHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cloneTitle}>🧬 我的克隆音色（{voiceProviderLabel}）</Text>
+                <Text
+                  style={[
+                    styles.cloneStatus,
+                    effectiveVoiceId && capabilities?.voiceCloneReady
+                      ? styles.cloneStatusReady
+                      : null,
+                  ]}
+                >
+                  {effectiveVoiceId && capabilities?.voiceCloneReady
+                    ? `✅ 已绑定 (${settings.clonedVoiceName || effectiveVoiceId.slice(0, 8)})`
+                    : capabilities?.voiceCloneReady
+                      ? '未录制样本，点击下方录制 20 秒即可克隆'
+                      : '当前使用默认声线（在 Render 配 FISH_AUDIO_API_KEY 即可克隆）'}
+                </Text>
+              </View>
+              {settings.clonedVoiceId ? (
+                <Pressable
+                  style={styles.resetBtn}
+                  onPress={() =>
+                    onUpdateSettings({ clonedVoiceId: '', clonedVoiceName: '' })
+                  }
+                >
+                  <Text style={styles.resetBtnText}>重置</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <Text style={styles.scriptBox}>
+              朗读示例（约 20 秒）：「{SAMPLE_SCRIPT_TEXT}」
+            </Text>
+
+            <Pressable
+              style={[
+                styles.cloneBtn,
+                isRecordingClone && styles.cloneBtnRecording,
+                isCloningUpload && styles.callBtnDisabled,
+              ]}
+              disabled={isCloningUpload}
+              onPress={() => void toggleCloneRecording()}
+            >
+              {isCloningUpload ? (
+                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                  <ActivityIndicator color="#fff" size="small" />
+                  <Text style={styles.cloneBtnText}>正在提取声纹并克隆...</Text>
+                </View>
+              ) : (
+                <Text style={styles.cloneBtnText}>
+                  {isRecordingClone
+                    ? `⏹️ 录制中 (${cloneSecondsLeft}s，点此提前完成)`
+                    : effectiveVoiceId
+                      ? '🎙️ 重新录制 20 秒克隆我的声音'
+                      : '🎙️ 录制 20 秒克隆我的声音'}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      ) : mode === 'phone' ? (
         <View style={styles.card}>
           <View style={styles.phoneInputRow}>
             <Pressable style={styles.contactBtn} onPress={openContactsPicker}>
@@ -297,12 +485,12 @@ export function DialerScreen({
           <Text style={styles.demoEmoji}>🎙️</Text>
           <Text style={styles.demoTitle}>原生音频自测模式</Text>
           <Text style={styles.demoDesc}>
-            使用 iPhone 硬件级语音回声消除（AVAudioSession VoiceChat）直接对着手机说话，实时听见翻译后的声音并查看双语字幕，无需消耗 Twilio 话费。
+            使用 iPhone 原生音频通道直接对着手机说话，实时听见翻译后的声音并查看双语字幕，无需消耗 Twilio 话费。
           </Text>
         </View>
       )}
 
-      {/* Call Action Button */}
+      {/* Start Action Button */}
       <Pressable
         style={[styles.callBtn, starting && styles.callBtnDisabled]}
         disabled={starting}
@@ -310,10 +498,12 @@ export function DialerScreen({
       >
         <Text style={styles.callBtnText}>
           {starting
-            ? '正在呼叫...'
-            : mode === 'phone'
-              ? '📞 发起实时翻译通话'
-              : '🎙️ 开始本地同传测试'}
+            ? '正在连接...'
+            : mode === 'copilot'
+              ? '🎧 开始旁听 + 替我说'
+              : mode === 'phone'
+                ? '📞 发起实时翻译通话'
+                : '🎙️ 开始本地同传测试'}
         </Text>
       </Pressable>
 
@@ -414,6 +604,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
   },
   brandTitle: { color: '#f8fafc', fontSize: 22, fontWeight: '700' },
   brandSub: { color: '#94a3b8', fontSize: 12, marginTop: 2 },
@@ -438,7 +629,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#070b16',
     borderRadius: 14,
     padding: 4,
-    gap: 6,
+    gap: 4,
     marginBottom: 12,
   },
   modeBtn: {
@@ -448,7 +639,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modeBtnActive: { backgroundColor: '#0284c7' },
-  modeBtnText: { color: '#94a3b8', fontSize: 13, fontWeight: '600' },
+  modeBtnText: { color: '#94a3b8', fontSize: 12, fontWeight: '600' },
   modeBtnTextActive: { color: '#ffffff' },
   langRow: {
     flexDirection: 'row',
@@ -483,7 +674,7 @@ const styles = StyleSheet.create({
   providerLabel: { color: '#94a3b8', fontSize: 12 },
   providerPills: { flexDirection: 'row', gap: 8 },
   pill: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
@@ -495,6 +686,44 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(56,189,248,0.18)',
   },
   pillText: { color: '#e2e8f0', fontSize: 12, fontWeight: '600' },
+  copilotTitle: { color: '#f8fafc', fontSize: 16, fontWeight: '700', marginBottom: 6 },
+  copilotDesc: { color: '#cbd5e1', fontSize: 12.5, lineHeight: 19, marginBottom: 12 },
+  cloneCard: {
+    backgroundColor: '#070b16',
+    borderWidth: 1,
+    borderColor: 'rgba(139, 92, 246, 0.45)',
+    borderRadius: 16,
+    padding: 12,
+    gap: 10,
+  },
+  cloneHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  cloneTitle: { color: '#e9d5ff', fontSize: 14, fontWeight: '700' },
+  cloneStatus: { color: '#94a3b8', fontSize: 12, marginTop: 3 },
+  cloneStatusReady: { color: '#86efac' },
+  resetBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#1e293b',
+  },
+  resetBtnText: { color: '#cbd5e1', fontSize: 11 },
+  scriptBox: {
+    backgroundColor: '#11182d',
+    borderRadius: 10,
+    padding: 10,
+    color: '#cbd5e1',
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  cloneBtn: {
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#7c3aed',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cloneBtnRecording: { backgroundColor: '#dc2626' },
+  cloneBtnText: { color: '#ffffff', fontSize: 14, fontWeight: '700' },
   phoneInputRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -2,10 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import {
+  playAudioFileBase64,
+  startClipRecording,
+  stopAudioFilePlayback,
+  stopClipRecording,
+} from './modules/lingua-audio';
 import { DialerScreen } from './src/components/DialerScreen';
 import { InCallScreen } from './src/components/InCallScreen';
 import { SettingsModal } from './src/components/SettingsModal';
-import { fetchServerConfig } from './src/services/api';
+import { copilotSpeakApi, fetchServerConfig } from './src/services/api';
 import { MobileCallManager } from './src/services/callManager';
 import {
   DEFAULT_SETTINGS,
@@ -17,6 +23,7 @@ import {
   type AppSettings,
   type CallMode,
   type CallState,
+  type CopilotSuggestion,
   type ServerCapabilities,
   type TranscriptItem,
 } from './src/types';
@@ -26,11 +33,11 @@ export default function App() {
   const [capabilities, setCapabilities] = useState<ServerCapabilities | null>(
     null,
   );
-  const [mode, setMode] = useState<CallMode>('phone');
+  const [mode, setMode] = useState<CallMode>('copilot');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [settingsVisible, setSettingsVisible] = useState(false);
 
-  // Active call state
+  // Active call / copilot state
   const [inCall, setInCall] = useState(false);
   const [starting, setStarting] = useState(false);
   const [callState, setCallState] = useState<CallState>('idle');
@@ -38,12 +45,18 @@ export default function App() {
   const [targetLabel, setTargetLabel] = useState('');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [transcripts, setTranscripts] = useState<TranscriptItem[]>([]);
+  const [copilotSuggestion, setCopilotSuggestion] =
+    useState<CopilotSuggestion | null>(null);
+  const [speakStatus, setSpeakStatus] = useState('');
+  const [isPttRecording, setIsPttRecording] = useState(false);
+  const [isSpeakingOut, setIsSpeakingOut] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
-  const [isSpeaker, setIsSpeaker] = useState(false);
+  const [isSpeaker, setIsSpeaker] = useState(true);
 
   const managerRef = useRef<MobileCallManager | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const speakSeqRef = useRef(0);
 
   useEffect(() => {
     void (async () => {
@@ -83,6 +96,110 @@ export default function App() {
     });
   };
 
+  const executeSpeakForMe = async (payload: {
+    text?: string;
+    originalText?: string;
+    alreadyTranslated?: boolean;
+    audioBase64?: string;
+    mimeType?: string;
+  }) => {
+    if (isSpeakingOut) return;
+    setIsSpeakingOut(true);
+    managerRef.current?.setListenPaused(true);
+    setSpeakStatus('🧬 正在翻译并用你的声音合成外放...');
+
+    try {
+      const result = await copilotSpeakApi({
+        baseUrl: settings.serverUrl,
+        accessToken: settings.accessToken,
+        ...payload,
+        sourceLanguage: settings.myLanguage,
+        targetLanguage: settings.remoteLanguage,
+        voiceId: settings.clonedVoiceId || undefined,
+      });
+
+      const bubbleId = `spoken-${++speakSeqRef.current}`;
+      setTranscripts((prev) => [
+        ...prev,
+        {
+          id: bubbleId,
+          direction: 'outbound',
+          role: 'translated',
+          text: result.translatedText,
+          subText:
+            result.originalText && result.originalText !== result.translatedText
+              ? result.originalText
+              : undefined,
+          tagOverride: result.usedClonedVoice
+            ? `🧬 替我说（我的克隆音色 · ${result.engine}）`
+            : `🔊 替我说（默认音色 · ${result.engine}）`,
+          warningText: result.fallbackReason
+            ? `⚠️ ${result.fallbackReason}`
+            : undefined,
+          isFinal: true,
+          timestamp: Date.now(),
+        },
+      ]);
+
+      managerRef.current?.notifyCopilotSpoken(
+        result.originalText,
+        result.translatedText,
+      );
+
+      setSpeakStatus(
+        result.usedClonedVoice
+          ? '🔊 正在用你的克隆声音大声回复对方...'
+          : '🔊 正在外放英文回复...',
+      );
+
+      if (result.audioBase64 && result.mimeType) {
+        await playAudioFileBase64(result.audioBase64, result.mimeType);
+      }
+    } catch (err) {
+      Alert.alert('替我说失败', err instanceof Error ? err.message : String(err));
+    } finally {
+      setTimeout(() => {
+        setIsSpeakingOut(false);
+        setSpeakStatus('');
+        managerRef.current?.setListenPaused(false);
+      }, 450);
+    }
+  };
+
+  const handleStartPtt = async () => {
+    if (isPttRecording || isSpeakingOut) return;
+    try {
+      managerRef.current?.setListenPaused(true);
+      await startClipRecording(false);
+      setIsPttRecording(true);
+    } catch (err) {
+      managerRef.current?.setListenPaused(false);
+      Alert.alert(
+        '录音启动失败',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  };
+
+  const handleStopPtt = async () => {
+    if (!isPttRecording) return;
+    setIsPttRecording(false);
+    try {
+      const clip = await stopClipRecording();
+      if (!clip.audioBase64 || clip.audioBase64.length < 400) {
+        managerRef.current?.setListenPaused(false);
+        return;
+      }
+      await executeSpeakForMe({
+        audioBase64: clip.audioBase64,
+        mimeType: clip.mimeType,
+      });
+    } catch (err) {
+      managerRef.current?.setListenPaused(false);
+      Alert.alert('录音处理失败', err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleStartCall = async () => {
     if (!settings.serverUrl.trim()) {
       Alert.alert('未配置后端服务器', '请先点击右上角「设置」填写你的后端 HTTPS 地址。', [
@@ -98,9 +215,13 @@ export default function App() {
 
     setStarting(true);
     setTranscripts([]);
+    setCopilotSuggestion(null);
+    setSpeakStatus('');
+    setIsPttRecording(false);
+    setIsSpeakingOut(false);
     setMicLevel(0);
     setIsMuted(false);
-    setIsSpeaker(mode === 'demo');
+    setIsSpeaker(mode !== 'phone');
 
     const manager = new MobileCallManager({
       onStateChange: (nextState, detail) => {
@@ -116,16 +237,22 @@ export default function App() {
           return copy;
         });
       },
+      onCopilotSuggestions: (suggestion) => {
+        setCopilotSuggestion(suggestion);
+      },
       onMicLevel: (rms) => setMicLevel(rms),
       onMuteSync: (muted) => setIsMuted(muted),
       onEnded: (reason) => {
         stopTimer();
+        stopAudioFilePlayback();
         setInCall(false);
         setStarting(false);
         setCallState('idle');
         setStatusDetail('');
+        setIsPttRecording(false);
+        setIsSpeakingOut(false);
         if (reason) {
-          Alert.alert('通话结束', reason);
+          Alert.alert('会话结束', reason);
         }
       },
     });
@@ -135,7 +262,9 @@ export default function App() {
       setTargetLabel(
         mode === 'phone'
           ? phoneNumber.trim()
-          : `本地自测 (${settings.myLanguage} → ${settings.remoteLanguage})`,
+          : mode === 'copilot'
+            ? `🎧 旁听助手 (${settings.remoteLanguage} → ${settings.myLanguage})`
+            : `🎙️ 本地自测 (${settings.myLanguage} → ${settings.remoteLanguage})`,
       );
       setInCall(true);
       startTimer();
@@ -154,7 +283,7 @@ export default function App() {
       stopTimer();
       setInCall(false);
       Alert.alert(
-        '无法发起通话',
+        '无法启动会话',
         err instanceof Error ? err.message : String(err),
       );
     } finally {
@@ -175,7 +304,8 @@ export default function App() {
   };
 
   const handleHangup = async () => {
-    await managerRef.current?.hangup('你挂断了通话');
+    stopAudioFilePlayback();
+    await managerRef.current?.hangup('你结束了会话');
   };
 
   const languages = capabilities?.languages?.length
@@ -188,14 +318,31 @@ export default function App() {
         <StatusBar style="light" />
         {inCall ? (
           <InCallScreen
+            mode={mode}
             targetLabel={targetLabel}
             callState={callState}
             statusDetail={statusDetail}
             elapsedSeconds={elapsedSeconds}
             transcripts={transcripts}
+            copilotSuggestion={copilotSuggestion}
+            speakStatus={speakStatus}
+            isPttRecording={isPttRecording}
+            isSpeakingOut={isSpeakingOut}
             micLevel={micLevel}
             isMuted={isMuted}
             isSpeaker={isSpeaker}
+            onPressReplyChip={(reply) =>
+              void executeSpeakForMe({
+                text: reply.targetText,
+                originalText: reply.zh,
+                alreadyTranslated: true,
+              })
+            }
+            onStartPtt={() => void handleStartPtt()}
+            onStopPtt={() => void handleStopPtt()}
+            onSubmitTypedSpeak={(text) =>
+              void executeSpeakForMe({ text, alreadyTranslated: false })
+            }
             onToggleMute={handleToggleMute}
             onToggleSpeaker={() => void handleToggleSpeaker()}
             onHangup={() => void handleHangup()}

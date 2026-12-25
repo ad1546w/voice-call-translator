@@ -102,3 +102,69 @@ export async function hangupCallApi(
     headers: buildHeaders(accessToken),
   }).catch(() => {});
 }
+
+export async function cloneVoiceApi(params: {
+  baseUrl: string;
+  accessToken?: string;
+  audioBase64: string;
+  mimeType: string;
+  referenceText?: string;
+}): Promise<{ voiceId: string; name: string; provider: string }> {
+  const url = `${normalizeBaseUrl(params.baseUrl)}/api/voice/clone`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: buildHeaders(params.accessToken),
+    body: JSON.stringify({
+      audioBase64: params.audioBase64,
+      mimeType: params.mimeType,
+      referenceText: params.referenceText,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `声音克隆失败 (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function copilotSpeakApi(params: {
+  baseUrl: string;
+  accessToken?: string;
+  text?: string;
+  originalText?: string;
+  alreadyTranslated?: boolean;
+  audioBase64?: string;
+  mimeType?: string;
+  sourceLanguage: string;
+  targetLanguage: string;
+  voiceId?: string;
+}): Promise<{
+  originalText: string;
+  translatedText: string;
+  audioBase64: string;
+  mimeType: string;
+  usedClonedVoice: boolean;
+  engine: string;
+  fallbackReason?: string;
+}> {
+  const url = `${normalizeBaseUrl(params.baseUrl)}/api/copilot/speak`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: buildHeaders(params.accessToken),
+    body: JSON.stringify({
+      text: params.text,
+      originalText: params.originalText,
+      alreadyTranslated: params.alreadyTranslated,
+      audioBase64: params.audioBase64,
+      mimeType: params.mimeType,
+      sourceLanguage: params.sourceLanguage,
+      targetLanguage: params.targetLanguage,
+      voiceId: params.voiceId || undefined,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `替我说失败 (HTTP ${res.status})`);
+  }
+  return data;
+}

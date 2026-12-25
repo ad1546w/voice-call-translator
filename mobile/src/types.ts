@@ -1,7 +1,16 @@
 export type AIProviderName = 'openai' | 'gemini';
-export type CallMode = 'phone' | 'demo';
+export type CallMode = 'copilot' | 'phone' | 'demo';
 export type CallState = 'idle' | 'dialing' | 'ringing' | 'connected' | 'ended' | 'error';
 export type TranslationDirection = 'outbound' | 'inbound';
+
+export interface CopilotSuggestion {
+  intentSummary: string;
+  warning?: string;
+  replies: Array<{
+    zh: string;
+    targetText: string;
+  }>;
+}
 
 export interface LanguageOption {
   code: string;
@@ -15,6 +24,10 @@ export interface ServerCapabilities {
     openai: boolean;
     gemini: boolean;
   };
+  geminiBackend?: string;
+  voiceCloneReady?: boolean;
+  voiceCloneProvider?: 'fishaudio' | 'elevenlabs' | 'none';
+  defaultClonedVoiceId?: string;
   twilioReady: boolean;
   twilioCredentialsPresent: boolean;
   defaultCallerId: string;
@@ -29,6 +42,9 @@ export interface TranscriptItem {
   direction: TranslationDirection;
   role: 'original' | 'translated';
   text: string;
+  subText?: string;
+  tagOverride?: string;
+  warningText?: string;
   isFinal: boolean;
   timestamp: number;
 }
@@ -40,6 +56,8 @@ export interface AppSettings {
   remoteLanguage: string;
   provider: AIProviderName;
   fromCallerId: string;
+  clonedVoiceId: string;
+  clonedVoiceName: string;
 }
 
 export const DEFAULT_LANGUAGES: LanguageOption[] = [
