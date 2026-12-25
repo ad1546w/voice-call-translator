@@ -1,3 +1,4 @@
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import WebSocket from 'ws';
 import { resamplePcm16Buffer } from '../audio/codec.js';
 import {
@@ -9,6 +10,7 @@ import {
 export interface GeminiLiveConfig extends TranslatorOptions {
   apiKey: string;
   model: string;
+  proxyUrl?: string;
 }
 
 const GEMINI_INPUT_RATE = 16000;
@@ -25,6 +27,7 @@ function parseRateFromMime(mimeType: string | undefined, fallback: number): numb
 export class GeminiLiveTranslator extends RealtimeTranslator {
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly proxyUrl?: string;
   private ws: WebSocket | null = null;
   private inputTranscriptBuffer = '';
   private outputTranscriptBuffer = '';
@@ -35,6 +38,7 @@ export class GeminiLiveTranslator extends RealtimeTranslator {
     this.model = config.model.startsWith('models/')
       ? config.model
       : `models/${config.model}`;
+    this.proxyUrl = config.proxyUrl;
   }
 
   public async connect(): Promise<void> {
@@ -47,9 +51,14 @@ export class GeminiLiveTranslator extends RealtimeTranslator {
       `google.ai.generativelanguage.v1beta.BidiGenerateContent` +
       `?key=${encodeURIComponent(this.apiKey)}`;
 
+    const wsOptions: WebSocket.ClientOptions = {};
+    if (this.proxyUrl) {
+      wsOptions.agent = new HttpsProxyAgent(this.proxyUrl);
+    }
+
     await new Promise<void>((resolve, reject) => {
       let settled = false;
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, wsOptions);
       this.ws = ws;
 
       const timeout = setTimeout(() => {

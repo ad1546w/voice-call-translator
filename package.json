@@ -7,12 +7,15 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js",
+    "start": "node scripts/start-server.mjs",
+    "tunnel": "node scripts/run-tunnel.mjs",
+    "tunnel:cf": "bin\\cloudflared.exe tunnel --protocol http2 --url http://localhost:3000",
     "test": "tsc && node --test tests/codec.test.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "https-proxy-agent": "^9.1.0",
     "ws": "^8.18.1"
   },
   "devDependencies": {

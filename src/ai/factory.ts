@@ -17,6 +17,7 @@ export function createTranslator(params: {
     return new GeminiLiveTranslator({
       apiKey: config.gemini.apiKey,
       model: config.gemini.model,
+      proxyUrl: config.outboundProxy || undefined,
       direction,
       sourceLanguage,
       targetLanguage,
@@ -30,6 +31,7 @@ export function createTranslator(params: {
   return new OpenAIRealtimeTranslator({
     apiKey: config.openai.apiKey,
     model: config.openai.model,
+    proxyUrl: config.outboundProxy || undefined,
     direction,
     sourceLanguage,
     targetLanguage,

@@ -1,3 +1,4 @@
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import WebSocket from 'ws';
 import { resamplePcm16Buffer } from '../audio/codec.js';
 import {
@@ -9,6 +10,7 @@ import {
 export interface OpenAIRealtimeConfig extends TranslatorOptions {
   apiKey: string;
   model: string;
+  proxyUrl?: string;
 }
 
 const OPENAI_PCM_RATE = 24000;
@@ -16,6 +18,7 @@ const OPENAI_PCM_RATE = 24000;
 export class OpenAIRealtimeTranslator extends RealtimeTranslator {
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly proxyUrl?: string;
   private ws: WebSocket | null = null;
   private translatedBuffer = '';
 
@@ -23,6 +26,7 @@ export class OpenAIRealtimeTranslator extends RealtimeTranslator {
     super(config);
     this.apiKey = config.apiKey;
     this.model = config.model;
+    this.proxyUrl = config.proxyUrl;
   }
 
   public async connect(): Promise<void> {
@@ -38,8 +42,13 @@ export class OpenAIRealtimeTranslator extends RealtimeTranslator {
       headers['OpenAI-Beta'] = 'realtime=v1';
     }
 
+    const wsOptions: WebSocket.ClientOptions = { headers };
+    if (this.proxyUrl) {
+      wsOptions.agent = new HttpsProxyAgent(this.proxyUrl);
+    }
+
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(url, { headers });
+      const ws = new WebSocket(url, wsOptions);
       this.ws = ws;
 
       const timeout = setTimeout(() => {

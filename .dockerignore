@@ -1,0 +1,9 @@
+node_modules
+dist
+bin
+mobile
+tests
+.env
+.git
+.github
+*.md

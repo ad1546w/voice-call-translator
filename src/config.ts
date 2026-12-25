@@ -7,6 +7,7 @@ export interface AppConfig {
   port: number;
   publicHost: string;
   appAccessToken: string;
+  outboundProxy: string;
   aiProvider: AIProviderName;
   openai: {
     apiKey: string;
@@ -34,12 +35,25 @@ function normalizeProvider(raw: string | undefined): AIProviderName {
 }
 
 export function loadConfig(): AppConfig {
+  const autoCloudHost =
+    process.env.PUBLIC_HOST ||
+    process.env.RENDER_EXTERNAL_HOSTNAME ||
+    process.env.RAILWAY_PUBLIC_DOMAIN ||
+    (process.env.FLY_APP_NAME ? `${process.env.FLY_APP_NAME}.fly.dev` : '') ||
+    'localhost:3000';
+
   return {
-    port: Number(process.env.PORT || 3000),
-    publicHost: (process.env.PUBLIC_HOST || 'localhost:3000')
+    port: Number(process.env.PORT || process.env.SERVER_PORT || 3000),
+    publicHost: autoCloudHost
       .replace(/^https?:\/\//i, '')
       .replace(/\/+$/, ''),
     appAccessToken: (process.env.APP_ACCESS_TOKEN || '').trim(),
+    outboundProxy: (
+      process.env.OUTBOUND_PROXY ||
+      process.env.HTTPS_PROXY ||
+      process.env.HTTP_PROXY ||
+      ''
+    ).trim(),
     aiProvider: normalizeProvider(process.env.AI_PROVIDER),
     openai: {
       apiKey: (process.env.OPENAI_API_KEY || '').trim(),
