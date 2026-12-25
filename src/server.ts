@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,8 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
+
+dns.setDefaultResultOrder('ipv4first');
 
 const config = loadConfig();
 const app = express();
@@ -265,4 +268,14 @@ server.listen(config.port, () => {
   console.log(`  Gemini Live    : ${caps.providers.gemini ? 'READY' : 'NOT CONFIGURED'}`);
   console.log(`  Twilio PSTN    : ${caps.twilioReady ? 'READY' : 'NOT READY (Demo Mode available)'}`);
   console.log(`==================================================\n`);
+
+  // Diagnostic: log outbound IPv4 country so region blocks are immediately visible
+  fetch('https://ipinfo.io/json')
+    .then((r) => r.json())
+    .then((info: Record<string, unknown>) => {
+      console.log(
+        `[Network] Outbound IPv4 egress: country=${String(info.country || '?')} region=${String(info.region || '?')} org=${String(info.org || '?')}`,
+      );
+    })
+    .catch(() => {});
 });

@@ -54,6 +54,8 @@ export class GeminiLiveTranslator extends RealtimeTranslator {
     const wsOptions: WebSocket.ClientOptions = {};
     if (this.proxyUrl) {
       wsOptions.agent = new HttpsProxyAgent(this.proxyUrl);
+    } else {
+      wsOptions.family = 4;
     }
 
     await new Promise<void>((resolve, reject) => {
