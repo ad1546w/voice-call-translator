@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "LinguaCall",
+    "slug": "linguacall",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#070b16",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.linguacall.app",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "LinguaCall 需要使用麦克风以在通话中实时采集您的语音并进行双向翻译。",
+        "NSContactsUsageDescription": "LinguaCall 需要访问通讯录以便您直接选择联系人拨打翻译电话。",
+        "UIBackgroundModes": ["audio", "voip"],
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.linguacall.app",
+      "permissions": [
+        "RECORD_AUDIO",
+        "READ_CONTACTS",
+        "MODIFY_AUDIO_SETTINGS"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "LinguaCall 需要访问通讯录以便您直接选择联系人拨打翻译电话。"
+        }
+      ]
+    ]
+  }
+}

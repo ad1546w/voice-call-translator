@@ -1,0 +1,9 @@
+{
+  "name": "LinguaCall 实时翻译电话",
+  "short_name": "LinguaCall",
+  "description": "Real-time bidirectional AI voice call translator",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020"
+}

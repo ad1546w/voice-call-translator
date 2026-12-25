@@ -1,0 +1,93 @@
+name: Build iOS IPA (No Mac Required)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 'iOS Bundle Identifier (e.g. com.yourname.linguacall)'
+        required: false
+        default: 'com.linguacall.app'
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-ios.yml'
+
+jobs:
+  build-unsigned-ipa:
+    name: Build iOS .ipa on macOS Runner
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install mobile dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Apply custom Bundle ID if provided
+        if: ${{ github.event.inputs.bundle_id != '' }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const cfg = JSON.parse(fs.readFileSync('app.json', 'utf8'));
+            cfg.expo.ios.bundleIdentifier = process.env.CUSTOM_BUNDLE_ID;
+            fs.writeFileSync('app.json', JSON.stringify(cfg, null, 2));
+          "
+        env:
+          CUSTOM_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+
+      - name: Generate native iOS Xcode project (Expo Prebuild)
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods dependencies (links LinguaAudio Swift module)
+        working-directory: mobile/ios
+        run: pod install --repo-update
+
+      - name: Build unsigned Release .app bundle
+        working-directory: mobile/ios
+        run: |
+          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned .ipa (installable via Sideloadly / AltStore / SideStore)
+        working-directory: mobile/ios
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: .app bundle not found"
+            exit 1
+          fi
+          mkdir -p output/Payload
+          cp -R "$APP_PATH" output/Payload/
+          cd output
+          zip -r ../LinguaCall-unsigned.ipa Payload
+
+      - name: Upload LinguaCall-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinguaCall-iOS-IPA
+          path: mobile/ios/LinguaCall-unsigned.ipa
+          retention-days: 30
