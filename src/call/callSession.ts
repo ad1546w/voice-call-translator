@@ -41,6 +41,7 @@ export class CallSession {
   private inboundTranslator: RealtimeTranslator | null = null;
   private isMuted = false;
   private isClosed = false;
+  private demoEchoGateUntil = 0;
   private onEndedCallback?: (callId: string) => void;
 
   constructor(
@@ -78,7 +79,7 @@ export class CallSession {
     ws.on('message', (data, isBinary) => {
       if (this.isClosed) return;
       if (isBinary) {
-        if (this.isMuted) return;
+        if (this.isMuted || this.shouldGateDemoEcho()) return;
         const pcmBuf = Buffer.isBuffer(data)
           ? data
           : Buffer.from(data as ArrayBuffer);
@@ -255,8 +256,16 @@ export class CallSession {
     }
   }
 
+  private shouldGateDemoEcho(): boolean {
+    return this.info.mode === 'demo' && Date.now() < this.demoEchoGateUntil;
+  }
+
   private wireDemoTranslator(translator: RealtimeTranslator): void {
     translator.on('audio', (pcm24k) => {
+      // Prevent speaker-to-mic self-loopback during local speakerphone demo testing
+      const chunkDurationMs = Math.ceil((pcm24k.byteLength / (AI_OUTPUT_SAMPLE_RATE * 2)) * 1000);
+      const baseTime = Math.max(Date.now(), this.demoEchoGateUntil);
+      this.demoEchoGateUntil = baseTime + chunkDurationMs + 700;
       this.sendClientAudio(pcm24k);
     });
     translator.on('interrupted', () => {
@@ -273,7 +282,7 @@ export class CallSession {
     try {
       const msg = JSON.parse(raw) as Record<string, unknown>;
       if (msg.type === 'audio' && typeof msg.data === 'string') {
-        if (this.isMuted) return;
+        if (this.isMuted || this.shouldGateDemoEcho()) return;
         const pcmBuf = Buffer.from(msg.data, 'base64');
         if (pcmBuf.byteLength > 0) {
           this.outboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);

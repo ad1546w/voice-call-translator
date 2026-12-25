@@ -72,7 +72,8 @@ test('buildInterpreterPrompt resolves language names and enforces interpreter ru
   const prompt = buildInterpreterPrompt('zh-CN', 'en-US');
   assert.match(prompt, /Mandarin Chinese/);
   assert.match(prompt, /English/);
-  assert.match(prompt, /ONLY output/i);
+  assert.match(prompt, /ONLY/i);
+  assert.doesNotMatch(prompt, /output nothing/i);
 });
 
 test('Vertex AI service account JSON parsing (raw & base64), JWT signing, and resource path', () => {

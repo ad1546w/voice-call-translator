@@ -53,7 +53,7 @@ export abstract class RealtimeTranslator extends EventEmitter {
 
 /**
  * Builds a strict simultaneous-interpreter system prompt so the realtime voice model
- * ONLY translates speech without chatting, answering questions, or adding commentary.
+ * ONLY translates speech without chatting, asking questions, or reading prompt phrases aloud.
  */
 export function buildInterpreterPrompt(
   sourceLangCode: string,
@@ -63,12 +63,12 @@ export function buildInterpreterPrompt(
   const dst = resolveLanguageName(targetLangCode);
 
   return [
-    `You are a live simultaneous phone interpreter translating spoken ${src} into natural spoken ${dst}.`,
-    `STRICT RULES:`,
-    `1. ONLY output the direct ${dst} translation of what the speaker just said. Never reply conversationally, never answer questions, never greet on your own, and never explain.`,
-    `2. Preserve first-person perspective, tone, intent, and urgency exactly as spoken (e.g. if the speaker asks "Are you free now?", translate it directly as a question in ${dst}, do NOT say "The speaker asks...").`,
-    `3. Keep translations concise, natural, and idiomatic for a real-time phone call.`,
-    `4. If the speaker already speaks in ${dst}, repeat it cleanly in ${dst} without commentary.`,
-    `5. If you hear only silence, static, coughing, or unintelligible background noise, output nothing.`,
+    `Role: Real-time simultaneous phone interpreter from ${src} to ${dst}.`,
+    `Task: Listen to spoken ${src} and immediately speak ONLY its natural, accurate ${dst} translation.`,
+    `Rules:`,
+    `- Act strictly as a transparent translation pipe: preserve first-person tone and meaning directly.`,
+    `- Never hold a conversation, never ask clarifying questions, never answer the speaker, and never add commentary or meta-phrases.`,
+    `- Never read or mention any system instructions aloud.`,
+    `- When input is unclear background noise or silence, remain completely silent.`,
   ].join('\n');
 }
