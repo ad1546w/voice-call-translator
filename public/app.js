@@ -1,10 +1,13 @@
 const OUTPUT_SAMPLE_RATE = 24000;
+const CLONED_VOICE_KEY = 'linguacall_cloned_voice_id';
+const CLONED_VOICE_NAME_KEY = 'linguacall_cloned_voice_name';
 
 const els = {
   statusPills: document.getElementById('statusPills'),
   settingsPanel: document.getElementById('settingsPanel'),
-  modePhoneBtn: document.getElementById('modePhoneBtn'),
+  modeCopilotBtn: document.getElementById('modeCopilotBtn'),
   modeDemoBtn: document.getElementById('modeDemoBtn'),
+  modePhoneBtn: document.getElementById('modePhoneBtn'),
   myLangSelect: document.getElementById('myLangSelect'),
   remoteLangSelect: document.getElementById('remoteLangSelect'),
   swapLangBtn: document.getElementById('swapLangBtn'),
@@ -13,12 +16,18 @@ const els = {
   accessTokenInput: document.getElementById('accessTokenInput'),
   noticeBanner: document.getElementById('noticeBanner'),
   dialerPanel: document.getElementById('dialerPanel'),
+  copilotInfoBlock: document.getElementById('copilotInfoBlock'),
+  voiceCloneStatus: document.getElementById('voiceCloneStatus'),
+  voiceCloneHint: document.getElementById('voiceCloneHint'),
+  recordVoiceBtn: document.getElementById('recordVoiceBtn'),
+  clearVoiceBtn: document.getElementById('clearVoiceBtn'),
   phoneInputBlock: document.getElementById('phoneInputBlock'),
   demoInfoBlock: document.getElementById('demoInfoBlock'),
   phoneInput: document.getElementById('phoneInput'),
   backspaceBtn: document.getElementById('backspaceBtn'),
   keypad: document.getElementById('keypad'),
   startCallBtn: document.getElementById('startCallBtn'),
+  startCallIcon: document.getElementById('startCallIcon'),
   startCallLabel: document.getElementById('startCallLabel'),
   inCallPanel: document.getElementById('inCallPanel'),
   inCallTarget: document.getElementById('inCallTarget'),
@@ -27,6 +36,15 @@ const els = {
   callTimer: document.getElementById('callTimer'),
   transcriptFeed: document.getElementById('transcriptFeed'),
   transcriptEmpty: document.getElementById('transcriptEmpty'),
+  copilotBar: document.getElementById('copilotBar'),
+  copilotInsight: document.getElementById('copilotInsight'),
+  insightSummary: document.getElementById('insightSummary'),
+  insightWarning: document.getElementById('insightWarning'),
+  replyChips: document.getElementById('replyChips'),
+  speakStatus: document.getElementById('speakStatus'),
+  pttBtn: document.getElementById('pttBtn'),
+  typeSpeakInput: document.getElementById('typeSpeakInput'),
+  typeSpeakBtn: document.getElementById('typeSpeakBtn'),
   micMeterFill: document.getElementById('micMeterFill'),
   muteBtn: document.getElementById('muteBtn'),
   muteIcon: document.getElementById('muteIcon'),
@@ -35,7 +53,7 @@ const els = {
 };
 
 const state = {
-  mode: 'phone',
+  mode: 'copilot',
   config: null,
   activeCallId: null,
   ws: null,
@@ -47,8 +65,29 @@ const state = {
   callStartedAt: 0,
   nextPlayTime: 0,
   playingSources: [],
-  liveBubbles: new Map(), // key: `${direction}:${role}` -> DOM element
+  liveBubbles: new Map(),
+  // Voice cloning & Push-To-Talk state
+  clonedVoiceId: localStorage.getItem(CLONED_VOICE_KEY) || '',
+  clonedVoiceName: localStorage.getItem(CLONED_VOICE_NAME_KEY) || '',
+  isRecordingClone: false,
+  cloneRecorder: null,
+  cloneTimer: null,
+  pttRecorder: null,
+  pttChunks: [],
+  isPttActive: false,
+  isSpeakingOut: false,
+  currentSpeakAudio: null,
 };
+
+function getAccessToken() {
+  return els.accessTokenInput ? els.accessTokenInput.value.trim() : '';
+}
+
+function buildAuthHeaders(extra = {}) {
+  const token = getAccessToken();
+  if (token) localStorage.setItem('linguacall_token', token);
+  return token ? { ...extra, 'X-Access-Token': token } : { ...extra };
+}
 
 function showNotice(message, isError = false) {
   if (!message) {
@@ -61,28 +100,97 @@ function showNotice(message, isError = false) {
   els.noticeBanner.classList.remove('hidden');
 }
 
+function pickSupportedRecorderMime() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const m of candidates) {
+    if (MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return '';
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function updateVoiceCloneUI() {
+  const effectiveVoiceId =
+    state.clonedVoiceId || state.config?.defaultClonedVoiceId || '';
+  const cloneReady = Boolean(state.config?.voiceCloneReady);
+
+  if (effectiveVoiceId && cloneReady) {
+    els.voiceCloneStatus.textContent = `✅ 已启用你的专属克隆音色 (${state.clonedVoiceName || effectiveVoiceId.slice(0, 8)})`;
+    els.voiceCloneStatus.classList.add('ready');
+    els.clearVoiceBtn.classList.remove('hidden');
+    els.voiceCloneHint.textContent =
+      '点击「替我说」或按住说中文时，将直接用你的真实声音说地道外语。';
+  } else if (cloneReady) {
+    els.voiceCloneStatus.textContent = 'ElevenLabs 声音克隆已就绪，请录制 20 秒声音';
+    els.voiceCloneStatus.classList.remove('ready');
+    els.clearVoiceBtn.classList.add('hidden');
+    els.voiceCloneHint.textContent =
+      '在安静环境中自然朗读上方示例 15-25 秒，即可克隆出你的跨语种声纹。';
+  } else {
+    els.voiceCloneStatus.textContent = '当前使用默认 AI 声线（未配置 ELEVENLABS_API_KEY）';
+    els.voiceCloneStatus.classList.remove('ready');
+    els.clearVoiceBtn.classList.add('hidden');
+    els.voiceCloneHint.textContent =
+      '现在即可直接使用「旁听字幕 + 替我说」；在 Render 添加 ELEVENLABS_API_KEY 后即可开启 20 秒克隆你自己的声音！';
+  }
+}
+
 function updateModeUI() {
+  const isCopilot = state.mode === 'copilot';
+  const isDemo = state.mode === 'demo';
   const isPhone = state.mode === 'phone';
+
+  els.modeCopilotBtn.classList.toggle('active', isCopilot);
+  els.modeDemoBtn.classList.toggle('active', isDemo);
   els.modePhoneBtn.classList.toggle('active', isPhone);
-  els.modeDemoBtn.classList.toggle('active', !isPhone);
+
+  els.copilotInfoBlock.classList.toggle('hidden', !isCopilot);
+  els.demoInfoBlock.classList.toggle('hidden', !isDemo);
   els.phoneInputBlock.classList.toggle('hidden', !isPhone);
-  els.demoInfoBlock.classList.toggle('hidden', isPhone);
-  els.startCallLabel.textContent = isPhone ? '发起翻译通话' : '开始实时同传测试';
+
+  if (isCopilot) {
+    els.startCallIcon.textContent = '🎧';
+    els.startCallLabel.textContent = '开始旁听 + 替我说';
+  } else if (isDemo) {
+    els.startCallIcon.textContent = '🎙️';
+    els.startCallLabel.textContent = '开始实时同传测试';
+  } else {
+    els.startCallIcon.textContent = '📞';
+    els.startCallLabel.textContent = '发起翻译通话';
+  }
 
   if (state.config) {
     if (isPhone && !state.config.twilioReady) {
       if (!state.config.twilioCredentialsPresent) {
         showNotice(
-          '当前尚未在 .env 中配置 Twilio 凭据。你可以先切换到「本地自测」验证实时语音翻译效果。',
+          '当前尚未配置 Twilio 凭据。推荐先使用「🎧 旁听+替我说」模式（免 Twilio，直接配合你自己手机卡免提使用）。',
         );
       } else if (state.config.publicHostIsLocal) {
         showNotice(
-          'Twilio 凭据已配置，但 PUBLIC_HOST 仍是本地地址。请使用 ngrok / cloudflared 映射公网 HTTPS 域名后拨打真实电话。',
+          'Twilio 凭据已配置，但 PUBLIC_HOST 仍是本地地址。请部署到云端或设置公网域名后拨打真实电话。',
         );
       }
     } else if (!state.config.providers.openai && !state.config.providers.gemini) {
       showNotice(
-        '尚未配置 OPENAI_API_KEY 或 GEMINI_API_KEY，请复制 .env.example 为 .env 并填入至少一个密钥后重启服务。',
+        '尚未配置 GEMINI / VERTEX 或 OPENAI 密钥，请先检查服务器环境变量。',
         true,
       );
     } else {
@@ -97,7 +205,6 @@ async function loadServerConfig() {
     const cfg = await res.json();
     state.config = cfg;
 
-    // Populate language dropdowns
     els.myLangSelect.innerHTML = '';
     els.remoteLangSelect.innerHTML = '';
     for (const lang of cfg.languages || []) {
@@ -113,41 +220,386 @@ async function loadServerConfig() {
     }
     els.myLangSelect.value = 'zh-CN';
     els.remoteLangSelect.value = 'en-US';
-    els.providerSelect.value = cfg.defaultProvider || 'openai';
+    els.providerSelect.value = cfg.providers.gemini ? 'gemini' : cfg.defaultProvider || 'openai';
 
-    // Render capability badges
     const pills = [];
+    if (cfg.providers.gemini) {
+      pills.push(
+        `<span class="pill pill-ok">Gemini (${cfg.geminiBackend || 'ready'})</span>`,
+      );
+    }
     if (cfg.providers.openai) {
       pills.push('<span class="pill pill-ok">OpenAI 就绪</span>');
     }
-    if (cfg.providers.gemini) {
-      pills.push('<span class="pill pill-ok">Gemini 就绪</span>');
+    if (cfg.voiceCloneReady) {
+      pills.push('<span class="pill pill-ok">声纹克隆就绪</span>');
     }
-    if (!cfg.providers.openai && !cfg.providers.gemini) {
-      pills.push('<span class="pill pill-warn">未配置 AI Key</span>');
+    if (cfg.twilioReady) {
+      pills.push('<span class="pill pill-ok">Twilio 就绪</span>');
     }
-    pills.push(
-      cfg.twilioReady
-        ? '<span class="pill pill-ok">Twilio 就绪</span>'
-        : '<span class="pill pill-muted">Twilio 未就绪</span>',
-    );
+    if (pills.length === 0) {
+      pills.push('<span class="pill pill-warn">未配置密钥</span>');
+    }
     els.statusPills.innerHTML = pills.join('');
 
-    // Auto-select Demo mode if Twilio is not yet configured
-    if (!cfg.twilioReady) {
-      state.mode = 'demo';
-    }
     if (cfg.requiresAccessToken) {
       els.tokenRow.classList.remove('hidden');
       const savedTok = localStorage.getItem('linguacall_token') || '';
       if (savedTok) els.accessTokenInput.value = savedTok;
     }
+
+    state.mode = cfg.twilioReady ? 'copilot' : 'copilot';
+    updateVoiceCloneUI();
     updateModeUI();
   } catch (err) {
     showNotice(`无法连接后端服务: ${err.message}`, true);
   }
 }
 
+// ==========================================
+// 20-Second Personal Voice Cloning Flow
+// ==========================================
+async function toggleRecordCloneVoice() {
+  if (!state.config?.voiceCloneReady) {
+    showNotice(
+      '请先在 Render 环境变量里添加 ELEVENLABS_API_KEY（可去 elevenlabs.io 免费注册获取），保存重启后即可 20 秒克隆你自己的声音！',
+      false,
+    );
+    return;
+  }
+
+  if (state.isRecordingClone && state.cloneRecorder) {
+    state.cloneRecorder.stop();
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mimeType = pickSupportedRecorderMime();
+    const chunks = [];
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType })
+      : new MediaRecorder(stream);
+
+    state.cloneRecorder = recorder;
+    state.isRecordingClone = true;
+    els.recordVoiceBtn.classList.add('recording');
+
+    let remaining = 20;
+    els.recordVoiceBtn.textContent = `⏹️ 正在录制你的声音 (${remaining}s，点击提前完成)`;
+    state.cloneTimer = setInterval(() => {
+      remaining--;
+      if (remaining <= 0) {
+        clearInterval(state.cloneTimer);
+        if (recorder.state === 'recording') recorder.stop();
+      } else {
+        els.recordVoiceBtn.textContent = `⏹️ 正在录制你的声音 (${remaining}s，点击提前完成)`;
+      }
+    }, 1000);
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+
+    recorder.onstop = async () => {
+      clearInterval(state.cloneTimer);
+      state.isRecordingClone = false;
+      els.recordVoiceBtn.classList.remove('recording');
+      for (const t of stream.getTracks()) t.stop();
+
+      const blob = new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' });
+      els.recordVoiceBtn.disabled = true;
+      els.recordVoiceBtn.textContent = '🧬 正在提取声纹并克隆音色...';
+
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        const res = await fetch('/api/voice/clone', {
+          method: 'POST',
+          headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            audioBase64,
+            mimeType: blob.type || 'audio/webm',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '声音克隆失败');
+
+        state.clonedVoiceId = data.voiceId;
+        state.clonedVoiceName = data.name;
+        localStorage.setItem(CLONED_VOICE_KEY, data.voiceId);
+        localStorage.setItem(CLONED_VOICE_NAME_KEY, data.name);
+        updateVoiceCloneUI();
+        showNotice('🎉 你的专属声音已克隆成功！开始旁听后点击「替我说」就会用你自己的声音回复！');
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        els.recordVoiceBtn.disabled = false;
+        els.recordVoiceBtn.textContent = '🎙️ 重新录制 20 秒克隆我的声音';
+      }
+    };
+
+    recorder.start();
+  } catch (err) {
+    showNotice(
+      `无法开启麦克风录制声纹: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+// ==========================================
+// Copilot "Speak For Me" (替我说) Execution
+// ==========================================
+function setListenPaused(paused) {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify({ type: 'pause_listen', paused }));
+  }
+}
+
+function setSpeakStatus(text) {
+  if (!text) {
+    els.speakStatus.classList.add('hidden');
+    els.speakStatus.textContent = '';
+    return;
+  }
+  els.speakStatus.textContent = text;
+  els.speakStatus.classList.remove('hidden');
+}
+
+function appendSpokenBubble(originalText, translatedText, usedClonedVoice) {
+  els.transcriptEmpty.classList.add('hidden');
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble outbound';
+
+  const tag = document.createElement('div');
+  tag.className = 'bubble-tag';
+  tag.textContent = usedClonedVoice
+    ? '🧬 替我说（我的克隆音色已外放）'
+    : '🔊 替我说（AI 语音已外放）';
+
+  const main = document.createElement('div');
+  main.className = 'bubble-main';
+  main.textContent = translatedText;
+
+  bubble.appendChild(tag);
+  bubble.appendChild(main);
+
+  if (originalText && originalText !== translatedText) {
+    const sub = document.createElement('div');
+    sub.className = 'bubble-sub';
+    sub.textContent = originalText;
+    bubble.appendChild(sub);
+  }
+
+  els.transcriptFeed.appendChild(bubble);
+  els.transcriptFeed.scrollTop = els.transcriptFeed.scrollHeight;
+}
+
+async function playSynthesizedAudio(audioBase64, mimeType, fallbackText, targetLang) {
+  if (state.currentSpeakAudio) {
+    try {
+      state.currentSpeakAudio.pause();
+    } catch {}
+    state.currentSpeakAudio = null;
+  }
+
+  if (audioBase64 && mimeType) {
+    const byteStr = atob(audioBase64);
+    const bytes = new Uint8Array(byteStr.length);
+    for (let i = 0; i < byteStr.length; i++) bytes[i] = byteStr.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+
+    await new Promise((resolve) => {
+      const audio = new Audio(url);
+      state.currentSpeakAudio = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        state.currentSpeakAudio = null;
+        resolve();
+      };
+      audio.onerror = () => {
+        URL.revokeObjectURL(url);
+        state.currentSpeakAudio = null;
+        resolve();
+      };
+      audio.play().catch(() => resolve());
+    });
+    return;
+  }
+
+  // Graceful browser Web Speech API fallback
+  if ('speechSynthesis' in window && fallbackText) {
+    await new Promise((resolve) => {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(fallbackText);
+      u.lang = targetLang || 'en-US';
+      u.rate = 0.98;
+      u.onend = () => resolve();
+      u.onerror = () => resolve();
+      window.speechSynthesis.speak(u);
+    });
+  }
+}
+
+async function executeSpeakForMe(payload) {
+  if (state.isSpeakingOut) return;
+  state.isSpeakingOut = true;
+  setListenPaused(true);
+  setSpeakStatus('🧬 正在翻译并合成你的声音，马上大声外放...');
+
+  try {
+    const res = await fetch('/api/copilot/speak', {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        ...payload,
+        sourceLanguage: els.myLangSelect.value,
+        targetLanguage: els.remoteLangSelect.value,
+        voiceId: state.clonedVoiceId || undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '替我说失败');
+
+    appendSpokenBubble(data.originalText, data.translatedText, data.usedClonedVoice);
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(
+        JSON.stringify({
+          type: 'copilot_spoken',
+          originalText: data.originalText,
+          translatedText: data.translatedText,
+        }),
+      );
+    }
+
+    setSpeakStatus(
+      data.usedClonedVoice
+        ? '🔊 正在用你的克隆声音大声回复对方...'
+        : '🔊 正在替你大声外放英文回复...',
+    );
+
+    await playSynthesizedAudio(
+      data.audioBase64,
+      data.mimeType,
+      data.translatedText,
+      els.remoteLangSelect.value,
+    );
+  } catch (err) {
+    setSpeakStatus(`❌ ${err instanceof Error ? err.message : String(err)}`);
+    setTimeout(() => setSpeakStatus(''), 3500);
+  } finally {
+    // Wait 500ms tail so speakerphone echo fades before resuming remote listening
+    setTimeout(() => {
+      state.isSpeakingOut = false;
+      setListenPaused(false);
+      setSpeakStatus('');
+    }, 500);
+  }
+}
+
+function renderCopilotSuggestions(msg) {
+  if (msg.intentSummary || msg.warning) {
+    els.copilotInsight.classList.remove('hidden');
+    els.insightSummary.textContent = msg.intentSummary
+      ? `💡 对方意图：${msg.intentSummary}`
+      : '';
+    if (msg.warning) {
+      els.insightWarning.textContent = `⚠️ 提醒：${msg.warning}`;
+      els.insightWarning.classList.remove('hidden');
+    } else {
+      els.insightWarning.classList.add('hidden');
+    }
+  }
+
+  els.replyChips.innerHTML = '';
+  for (const r of msg.replies || []) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'reply-chip';
+    btn.innerHTML = `<div class="reply-chip-zh">🔊 ${escapeHtml(r.zh)}</div><div class="reply-chip-en">${escapeHtml(r.targetText)}</div>`;
+    btn.addEventListener('click', () => {
+      void executeSpeakForMe({
+        text: r.targetText,
+        originalText: r.zh,
+        alreadyTranslated: true,
+      });
+    });
+    els.replyChips.appendChild(btn);
+  }
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+// Push-to-Talk (按住说中文 → 松手替我说英文)
+function startPushToTalk(e) {
+  e.preventDefault();
+  if (state.isPttActive || state.isSpeakingOut || !state.mediaStream) return;
+
+  const mimeType = pickSupportedRecorderMime();
+  try {
+    state.isPttActive = true;
+    state.pttChunks = [];
+    setListenPaused(true);
+    els.pttBtn.classList.add('active');
+    els.pttBtn.textContent = '🔴 正在听你说中文... 松手立刻翻译并外放';
+
+    const recorder = mimeType
+      ? new MediaRecorder(state.mediaStream, { mimeType })
+      : new MediaRecorder(state.mediaStream);
+    state.pttRecorder = recorder;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) state.pttChunks.push(ev.data);
+    };
+
+    recorder.onstop = async () => {
+      const blob = new Blob(state.pttChunks, {
+        type: recorder.mimeType || mimeType || 'audio/webm',
+      });
+      state.pttChunks = [];
+      if (blob.size < 400) {
+        setListenPaused(false);
+        return;
+      }
+      const audioBase64 = await blobToBase64(blob);
+      await executeSpeakForMe({
+        audioBase64,
+        mimeType: blob.type || 'audio/webm',
+      });
+    };
+
+    recorder.start();
+  } catch (err) {
+    state.isPttActive = false;
+    setListenPaused(false);
+    els.pttBtn.classList.remove('active');
+    els.pttBtn.textContent = '🎙️ 按住说中文 → 松手替我说英文';
+    setSpeakStatus(`录音启动失败: ${err.message}`);
+  }
+}
+
+function stopPushToTalk(e) {
+  if (e) e.preventDefault();
+  if (!state.isPttActive) return;
+  state.isPttActive = false;
+  els.pttBtn.classList.remove('active');
+  els.pttBtn.textContent = '🎙️ 按住说中文 → 松手替我说英文';
+  if (state.pttRecorder && state.pttRecorder.state === 'recording') {
+    state.pttRecorder.stop();
+  } else {
+    setListenPaused(false);
+  }
+}
+
+// ==========================================
+// Call Session & Realtime Audio Streaming
+// ==========================================
 function formatDuration(sec) {
   const m = String(Math.floor(sec / 60)).padStart(2, '0');
   const s = String(sec % 60).padStart(2, '0');
@@ -175,9 +627,7 @@ function clearPlaybackQueue() {
   for (const src of state.playingSources) {
     try {
       src.stop();
-    } catch {
-      // ignore already stopped source
-    }
+    } catch {}
   }
   state.playingSources = [];
   if (state.audioCtx) {
@@ -238,7 +688,7 @@ function upsertTranscript(msg) {
     if (msg.direction === 'outbound') {
       tag.textContent = msg.role === 'original' ? '我（原声）' : '译文 → 对方听见';
     } else {
-      tag.textContent = msg.role === 'original' ? '对方（原声）' : '译文 → 我听见';
+      tag.textContent = msg.role === 'original' ? '对方（原声）' : '实时中文翻译';
     }
 
     const body = document.createElement('div');
@@ -301,13 +751,18 @@ async function setupBrowserAudio(ws) {
       els.micMeterFill.style.width = `${pct}%`;
       return;
     }
-    if (payload.type === 'pcm' && !state.isMuted && ws.readyState === WebSocket.OPEN) {
+    if (
+      payload.type === 'pcm' &&
+      !state.isMuted &&
+      !state.isPttActive &&
+      !state.isSpeakingOut &&
+      ws.readyState === WebSocket.OPEN
+    ) {
       ws.send(payload.buffer);
     }
   };
 
   source.connect(worklet);
-  // Keep worklet graph active without looping raw mic back to speaker
   const silentGain = audioCtx.createGain();
   silentGain.gain.value = 0;
   worklet.connect(silentGain);
@@ -315,19 +770,28 @@ async function setupBrowserAudio(ws) {
 }
 
 function enterInCallView(targetLabel) {
+  const isCopilot = state.mode === 'copilot';
   els.settingsPanel.classList.add('hidden');
   els.dialerPanel.classList.add('hidden');
   els.inCallPanel.classList.remove('hidden');
+  els.copilotBar.classList.toggle('hidden', !isCopilot);
+  els.copilotInsight.classList.add('hidden');
+  els.replyChips.innerHTML = '';
+  setSpeakStatus('');
+
   els.inCallTarget.textContent = targetLabel;
   els.inCallStatusText.textContent = '正在建立连接...';
   els.callStateDot.classList.remove('connected');
   els.transcriptFeed.innerHTML = '';
   els.transcriptFeed.appendChild(els.transcriptEmpty);
+  els.transcriptEmpty.textContent = isCopilot
+    ? '把主手机开免提放在旁边，对方说的话会实时翻译成中文并生成推荐回复...'
+    : '接通后，双方实时双语字幕将在此滚动显示...';
   els.transcriptEmpty.classList.remove('hidden');
   state.liveBubbles.clear();
   state.isMuted = false;
   els.muteBtn.classList.remove('muted');
-  els.muteLabel.textContent = '静音';
+  els.muteLabel.textContent = isCopilot ? '暂停监听' : '静音';
   els.muteIcon.textContent = '🎤';
   startTimer();
 }
@@ -336,21 +800,24 @@ function cleanupCallResources(statusNotice = '') {
   stopTimer();
   clearPlaybackQueue();
 
+  if (state.currentSpeakAudio) {
+    try {
+      state.currentSpeakAudio.pause();
+    } catch {}
+    state.currentSpeakAudio = null;
+  }
+
   if (state.ws) {
     try {
       state.ws.close();
-    } catch {
-      // ignore
-    }
+    } catch {}
     state.ws = null;
   }
 
   if (state.workletNode) {
     try {
       state.workletNode.disconnect();
-    } catch {
-      // ignore
-    }
+    } catch {}
     state.workletNode = null;
   }
 
@@ -367,6 +834,8 @@ function cleanupCallResources(statusNotice = '') {
   }
 
   state.activeCallId = null;
+  state.isPttActive = false;
+  state.isSpeakingOut = false;
   els.micMeterFill.style.width = '0%';
   els.inCallPanel.classList.add('hidden');
   els.settingsPanel.classList.remove('hidden');
@@ -393,17 +862,10 @@ async function startCall() {
   els.startCallBtn.disabled = true;
 
   try {
-    const accessToken = els.accessTokenInput ? els.accessTokenInput.value.trim() : '';
-    if (accessToken) {
-      localStorage.setItem('linguacall_token', accessToken);
-    }
-    const headers = { 'Content-Type': 'application/json' };
-    if (accessToken) {
-      headers['X-Access-Token'] = accessToken;
-    }
+    const accessToken = getAccessToken();
     const res = await fetch('/api/calls', {
       method: 'POST',
-      headers,
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         mode: state.mode,
         provider,
@@ -422,7 +884,9 @@ async function startCall() {
     const targetText =
       state.mode === 'phone'
         ? toPhoneNumber
-        : `本地自测 (${myLanguage} → ${remoteLanguage})`;
+        : state.mode === 'copilot'
+          ? `🎧 旁听助手 (${remoteLanguage} → ${myLanguage})`
+          : `🎙️ 本地自测 (${myLanguage} → ${remoteLanguage})`;
     enterInCallView(targetText);
 
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -460,10 +924,12 @@ async function startCall() {
         if (msg.state === 'connected') {
           els.callStateDot.classList.add('connected');
         } else if (msg.state === 'ended' || msg.state === 'error') {
-          cleanupCallResources(msg.detail || '通话已结束');
+          cleanupCallResources(msg.detail || '会话已结束');
         }
       } else if (msg.type === 'transcript') {
         upsertTranscript(msg);
+      } else if (msg.type === 'copilot_suggestions') {
+        renderCopilotSuggestions(msg);
       } else if (msg.type === 'clear_audio') {
         clearPlaybackQueue();
       } else if (msg.type === 'error') {
@@ -487,25 +953,26 @@ async function hangupCall() {
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
     state.ws.send(JSON.stringify({ type: 'hangup' }));
   }
-  cleanupCallResources('通话已挂断');
+  cleanupCallResources('已结束');
   if (callId) {
-    const accessToken = els.accessTokenInput ? els.accessTokenInput.value.trim() : '';
-    const headers = accessToken ? { 'X-Access-Token': accessToken } : {};
     void fetch(`/api/calls/${encodeURIComponent(callId)}/hangup`, {
       method: 'POST',
-      headers,
+      headers: buildAuthHeaders(),
     }).catch(() => {});
   }
 }
 
 // Event bindings
-els.modePhoneBtn.addEventListener('click', () => {
-  state.mode = 'phone';
+els.modeCopilotBtn.addEventListener('click', () => {
+  state.mode = 'copilot';
   updateModeUI();
 });
-
 els.modeDemoBtn.addEventListener('click', () => {
   state.mode = 'demo';
+  updateModeUI();
+});
+els.modePhoneBtn.addEventListener('click', () => {
+  state.mode = 'phone';
   updateModeUI();
 });
 
@@ -513,6 +980,37 @@ els.swapLangBtn.addEventListener('click', () => {
   const tmp = els.myLangSelect.value;
   els.myLangSelect.value = els.remoteLangSelect.value;
   els.remoteLangSelect.value = tmp;
+});
+
+els.recordVoiceBtn.addEventListener('click', () => {
+  void toggleRecordCloneVoice();
+});
+
+els.clearVoiceBtn.addEventListener('click', () => {
+  state.clonedVoiceId = '';
+  state.clonedVoiceName = '';
+  localStorage.removeItem(CLONED_VOICE_KEY);
+  localStorage.removeItem(CLONED_VOICE_NAME_KEY);
+  updateVoiceCloneUI();
+});
+
+els.pttBtn.addEventListener('pointerdown', startPushToTalk);
+els.pttBtn.addEventListener('pointerup', stopPushToTalk);
+els.pttBtn.addEventListener('pointercancel', stopPushToTalk);
+els.pttBtn.addEventListener('pointerleave', stopPushToTalk);
+
+els.typeSpeakBtn.addEventListener('click', () => {
+  const text = els.typeSpeakInput.value.trim();
+  if (!text) return;
+  els.typeSpeakInput.value = '';
+  void executeSpeakForMe({ text, alreadyTranslated: false });
+});
+
+els.typeSpeakInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    els.typeSpeakBtn.click();
+  }
 });
 
 els.keypad.addEventListener('click', (e) => {
@@ -525,21 +1023,6 @@ els.keypad.addEventListener('click', (e) => {
     els.phoneInput.value += key;
   }
 });
-
-// Long-press 0 to insert "+"
-let zeroPressTimer = null;
-const zeroBtn = els.keypad.querySelector('button[data-key="0"]');
-if (zeroBtn) {
-  zeroBtn.addEventListener('pointerdown', () => {
-    zeroPressTimer = setTimeout(() => {
-      els.phoneInput.value += '+';
-      zeroPressTimer = null;
-    }, 450);
-  });
-  zeroBtn.addEventListener('pointerup', () => {
-    if (zeroPressTimer) clearTimeout(zeroPressTimer);
-  });
-}
 
 els.backspaceBtn.addEventListener('click', () => {
   els.phoneInput.value = els.phoneInput.value.slice(0, -1);
@@ -556,7 +1039,11 @@ els.hangupBtn.addEventListener('click', () => {
 els.muteBtn.addEventListener('click', () => {
   state.isMuted = !state.isMuted;
   els.muteBtn.classList.toggle('muted', state.isMuted);
-  els.muteLabel.textContent = state.isMuted ? '已静音' : '静音';
+  if (state.mode === 'copilot') {
+    els.muteLabel.textContent = state.isMuted ? '已暂停监听' : '暂停监听';
+  } else {
+    els.muteLabel.textContent = state.isMuted ? '已静音' : '静音';
+  }
   els.muteIcon.textContent = state.isMuted ? '🔇' : '🎤';
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
     state.ws.send(JSON.stringify({ type: 'mute', muted: state.isMuted }));

@@ -1,4 +1,8 @@
 import WebSocket from 'ws';
+import {
+  generateCopilotSuggestions,
+  type ConversationTurn,
+} from '../ai/copilotService.js';
 import { createTranslator } from '../ai/factory.js';
 import type { RealtimeTranslator } from '../ai/translator.js';
 import {
@@ -40,8 +44,11 @@ export class CallSession {
   private outboundTranslator: RealtimeTranslator | null = null;
   private inboundTranslator: RealtimeTranslator | null = null;
   private isMuted = false;
+  private isListenPaused = false;
   private isClosed = false;
   private demoEchoGateUntil = 0;
+  private copilotHistory: ConversationTurn[] = [];
+  private copilotSuggestSeq = 0;
   private onEndedCallback?: (callId: string) => void;
 
   constructor(
@@ -83,7 +90,12 @@ export class CallSession {
         const pcmBuf = Buffer.isBuffer(data)
           ? data
           : Buffer.from(data as ArrayBuffer);
-        this.outboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);
+        if (this.info.mode === 'copilot') {
+          if (this.isListenPaused) return;
+          this.inboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);
+        } else {
+          this.outboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);
+        }
       } else {
         this.handleClientControlMessage(data.toString('utf8'));
       }
@@ -99,9 +111,11 @@ export class CallSession {
       console.error(`[Call ${this.info.callId}] Client WS error:`, err.message);
     });
 
-    // In demo mode, start the local AI loopback translator immediately
+    // In demo or copilot mode, start AI session immediately without Twilio
     if (this.info.mode === 'demo') {
       void this.startDemoTranslators();
+    } else if (this.info.mode === 'copilot') {
+      void this.startCopilotListener();
     }
   }
 
@@ -146,6 +160,64 @@ export class CallSession {
     ) {
       void this.end(`通话结束 (${normalized})`);
     }
+  }
+
+  private async startCopilotListener(): Promise<void> {
+    try {
+      this.setState('dialing', '正在启动 Lossless 旁听与实时参谋引擎...');
+      // In Copilot mode, the secondary device microphone listens to the REMOTE party's speakerphone
+      // and translates remoteLanguage -> myLanguage as silent real-time bilingual captions.
+      const listener = createTranslator({
+        config: this.appConfig,
+        provider: this.info.provider,
+        direction: 'inbound',
+        sourceLanguage: this.info.remoteLanguage,
+        targetLanguage: this.info.myLanguage,
+      });
+
+      // Intentionally do NOT forward AI audio to client speaker to prevent speakerphone echo loops
+      listener.on('transcript', (ev) => {
+        this.forwardTranscript(ev);
+        if (ev.isFinal && ev.role === 'original' && ev.text.trim().length > 1) {
+          this.copilotHistory.push({ speaker: 'remote', text: ev.text.trim() });
+          if (this.copilotHistory.length > 16) {
+            this.copilotHistory.shift();
+          }
+          void this.refreshCopilotSuggestions();
+        }
+      });
+
+      listener.on('error', (err) => {
+        console.error(`[Call ${this.info.callId}] Copilot listener error:`, err.message);
+        this.sendClientControl({ type: 'error', message: err.message });
+      });
+
+      this.inboundTranslator = listener;
+      await listener.connect();
+      this.setState(
+        'connected',
+        '旁听已就绪：主手机开免提，屏幕将实时翻译对方的话并生成「替我说」建议',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setState('error', msg);
+      await this.end(`旁听模式启动失败: ${msg}`);
+    }
+  }
+
+  private async refreshCopilotSuggestions(): Promise<void> {
+    const seq = ++this.copilotSuggestSeq;
+    const suggestion = await generateCopilotSuggestions({
+      config: this.appConfig,
+      myLanguage: this.info.myLanguage,
+      remoteLanguage: this.info.remoteLanguage,
+      history: this.copilotHistory,
+    });
+    if (this.isClosed || seq !== this.copilotSuggestSeq || !suggestion) return;
+    this.sendClientControl({
+      type: 'copilot_suggestions',
+      ...suggestion,
+    });
   }
 
   private async startDemoTranslators(): Promise<void> {
@@ -285,7 +357,20 @@ export class CallSession {
         if (this.isMuted || this.shouldGateDemoEcho()) return;
         const pcmBuf = Buffer.from(msg.data, 'base64');
         if (pcmBuf.byteLength > 0) {
-          this.outboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);
+          if (this.info.mode === 'copilot') {
+            if (this.isListenPaused) return;
+            this.inboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);
+          } else {
+            this.outboundTranslator?.sendAudioPcm16(pcmBuf, CLIENT_INPUT_SAMPLE_RATE);
+          }
+        }
+      } else if (msg.type === 'pause_listen') {
+        this.isListenPaused = Boolean(msg.paused);
+      } else if (msg.type === 'copilot_spoken') {
+        const spoken = String(msg.translatedText || msg.originalText || '').trim();
+        if (spoken) {
+          this.copilotHistory.push({ speaker: 'me', text: spoken });
+          if (this.copilotHistory.length > 16) this.copilotHistory.shift();
         }
       } else if (msg.type === 'mute') {
         this.isMuted = Boolean(msg.muted);

@@ -10,7 +10,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.json" />
-    <title>LinguaCall · 实时同传电话</title>
+    <title>LinguaCall · 实时同传 &amp; Lossless 替我说</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -20,7 +20,7 @@
           <div class="brand-dot"></div>
           <div>
             <h1>LinguaCall</h1>
-            <p class="subtitle">AI 双向实时同传电话</p>
+            <p class="subtitle">AI 实时同传 · 克隆自己声音替我说</p>
           </div>
         </div>
         <div class="status-pills" id="statusPills">
@@ -30,12 +30,15 @@
 
       <!-- Mode & Language Settings -->
       <section class="panel settings-panel" id="settingsPanel">
-        <div class="mode-switch" role="tablist">
-          <button type="button" class="mode-btn active" data-mode="phone" id="modePhoneBtn">
-            真实电话 (Twilio)
+        <div class="mode-switch mode-switch-3" role="tablist">
+          <button type="button" class="mode-btn active" data-mode="copilot" id="modeCopilotBtn">
+            🎧 旁听+替我说
           </button>
           <button type="button" class="mode-btn" data-mode="demo" id="modeDemoBtn">
-            本地自测 (免 Twilio)
+            🎙️ 本地自测
+          </button>
+          <button type="button" class="mode-btn" data-mode="phone" id="modePhoneBtn">
+            📞 真实电话
           </button>
         </div>
 
@@ -56,8 +59,8 @@
         <div class="engine-row">
           <label for="providerSelect">实时语音引擎</label>
           <select id="providerSelect">
+            <option value="gemini">Google Gemini / Vertex Live</option>
             <option value="openai">OpenAI Realtime API</option>
-            <option value="gemini">Google Gemini Live API</option>
           </select>
         </div>
 
@@ -66,17 +69,52 @@
           <input
             type="password"
             id="accessTokenInput"
+            class="text-input"
             placeholder="填写 APP_ACCESS_TOKEN"
-            style="width:65%;background:rgba(2,6,23,0.65);color:#f1f5f9;border:1px solid rgba(148,163,184,0.18);border-radius:12px;padding:9px 10px;font-size:13px;outline:none;"
           />
         </div>
 
         <div class="notice-banner hidden" id="noticeBanner"></div>
       </section>
 
-      <!-- Dialer View (Idle) -->
+      <!-- Idle Panel -->
       <main class="panel dialer-panel" id="dialerPanel">
-        <div id="phoneInputBlock">
+        <!-- Copilot (Lossless-style) Setup Block -->
+        <div id="copilotInfoBlock" class="copilot-setup">
+          <div class="copilot-intro">
+            <h2>🎧 双机免提旁听 + 替我说（免 Twilio）</h2>
+            <p>
+              用你自己的手机卡正常拨打客服或老外电话并<strong>开免提</strong>，把本设备放旁边：
+              实时看对方中文翻译字幕 + AI 推荐回复，点按或说中文即可用<strong>你的声音</strong>大声外放英文替你回复！
+            </p>
+          </div>
+
+          <div class="voice-clone-card">
+            <div class="voice-clone-head">
+              <div>
+                <div class="voice-clone-title">🧬 我的克隆音色（替我说）</div>
+                <div class="voice-clone-status" id="voiceCloneStatus">
+                  检测声音克隆配置中...
+                </div>
+              </div>
+              <button type="button" class="mini-btn hidden" id="clearVoiceBtn">重置</button>
+            </div>
+
+            <div class="voice-sample-script">
+              朗读示例（约 20 秒）：「你好，我正在录制我的声音样本，用来在国际通话中替我说流利的英文。今天天气很不错，希望一切沟通顺畅愉快。」
+            </div>
+
+            <div class="voice-clone-actions">
+              <button type="button" class="clone-btn" id="recordVoiceBtn">
+                🎙️ 录制 20 秒克隆我的声音
+              </button>
+            </div>
+            <div class="voice-clone-hint" id="voiceCloneHint"></div>
+          </div>
+        </div>
+
+        <!-- Real Phone Dialer Block -->
+        <div id="phoneInputBlock" class="hidden">
           <div class="phone-display-wrap">
             <input
               type="tel"
@@ -108,6 +146,7 @@
           </div>
         </div>
 
+        <!-- Local Demo Block -->
         <div id="demoInfoBlock" class="demo-card hidden">
           <div class="demo-icon">🎙️</div>
           <h2>本地同传自测模式</h2>
@@ -119,17 +158,17 @@
 
         <div class="call-action-bar">
           <button type="button" class="call-btn" id="startCallBtn">
-            <span class="call-icon">📞</span>
-            <span id="startCallLabel">发起翻译通话</span>
+            <span class="call-icon" id="startCallIcon">🎧</span>
+            <span id="startCallLabel">开始旁听 + 替我说</span>
           </button>
         </div>
       </main>
 
-      <!-- Active Call View -->
+      <!-- Active Call / Copilot View -->
       <main class="panel incall-panel hidden" id="inCallPanel">
         <div class="incall-header">
           <div>
-            <div class="incall-target" id="inCallTarget">+14155552671</div>
+            <div class="incall-target" id="inCallTarget">旁听助手</div>
             <div class="incall-status-row">
               <span class="pulse-dot" id="callStateDot"></span>
               <span id="inCallStatusText">连接中...</span>
@@ -144,8 +183,36 @@
           </div>
         </div>
 
+        <!-- Lossless Copilot AI Suggestions & Speak-For-Me Controls -->
+        <div class="copilot-bar hidden" id="copilotBar">
+          <div class="copilot-insight hidden" id="copilotInsight">
+            <div class="insight-summary" id="insightSummary"></div>
+            <div class="insight-warning hidden" id="insightWarning"></div>
+          </div>
+
+          <div class="reply-chips" id="replyChips"></div>
+
+          <div class="speak-status hidden" id="speakStatus"></div>
+
+          <button type="button" class="ptt-btn" id="pttBtn">
+            🎙️ 按住说中文 → 松手替我说英文
+          </button>
+
+          <div class="type-speak-row">
+            <input
+              type="text"
+              id="typeSpeakInput"
+              class="text-input"
+              placeholder="或输入中文（例如：帮我查一下账单）..."
+            />
+            <button type="button" class="send-speak-btn" id="typeSpeakBtn">
+              替我说
+            </button>
+          </div>
+        </div>
+
         <div class="mic-meter-wrap">
-          <span class="meter-label">麦克风电平</span>
+          <span class="meter-label" id="meterLabel">麦克风电平</span>
           <div class="meter-track">
             <div class="meter-fill" id="micMeterFill"></div>
           </div>
@@ -154,11 +221,11 @@
         <div class="incall-controls">
           <button type="button" class="ctrl-btn" id="muteBtn">
             <span id="muteIcon">🎤</span>
-            <span id="muteLabel">静音</span>
+            <span id="muteLabel">暂停监听</span>
           </button>
           <button type="button" class="ctrl-btn hangup-btn" id="hangupBtn">
             <span>📵</span>
-            <span>挂断</span>
+            <span>结束</span>
           </button>
         </div>
       </main>

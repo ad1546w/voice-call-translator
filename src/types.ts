@@ -1,6 +1,6 @@
 export type AIProviderName = 'openai' | 'gemini';
 
-export type CallMode = 'phone' | 'demo';
+export type CallMode = 'phone' | 'demo' | 'copilot';
 
 export type CallState =
   | 'idle'
@@ -43,6 +43,15 @@ export interface TranscriptEvent {
   text: string;
   isFinal: boolean;
   timestamp: number;
+}
+
+export interface CopilotSuggestionPayload {
+  intentSummary: string;
+  warning?: string;
+  replies: Array<{
+    zh: string;
+    targetText: string;
+  }>;
 }
 
 export interface CallSessionConfig {

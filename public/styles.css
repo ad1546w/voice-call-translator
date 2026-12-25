@@ -1,11 +1,12 @@
 :root {
   --bg: #070b16;
-  --surface: rgba(17, 24, 45, 0.85);
+  --surface: rgba(17, 24, 45, 0.88);
   --surface-strong: #131c36;
   --border: rgba(148, 163, 184, 0.18);
   --text: #f1f5f9;
   --muted: #94a3b8;
   --accent: #38bdf8;
+  --purple: #8b5cf6;
   --green: #22c55e;
   --green-dark: #16a34a;
   --red: #ef4444;
@@ -30,7 +31,7 @@ body {
 }
 
 .app-shell {
-  max-width: 460px;
+  max-width: 500px;
   min-height: 100dvh;
   margin: 0 auto;
   padding: 16px 14px 28px;
@@ -123,13 +124,17 @@ body {
   margin-bottom: 12px;
 }
 
+.mode-switch-3 {
+  grid-template-columns: 1.25fr 1fr 1fr;
+}
+
 .mode-btn {
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 9px 8px;
+  padding: 9px 6px;
   border-radius: 10px;
   cursor: pointer;
   transition: all 0.18s ease;
@@ -160,7 +165,8 @@ body {
   color: var(--muted);
 }
 
-select {
+select,
+.text-input {
   width: 100%;
   background: rgba(2, 6, 23, 0.65);
   color: var(--text);
@@ -171,7 +177,8 @@ select {
   outline: none;
 }
 
-select:focus {
+select:focus,
+.text-input:focus {
   border-color: var(--accent);
 }
 
@@ -194,7 +201,8 @@ select:focus {
   gap: 10px;
 }
 
-.engine-row select {
+.engine-row select,
+.engine-row .text-input {
   width: 65%;
 }
 
@@ -215,6 +223,106 @@ select:focus {
   border-color: rgba(239, 68, 68, 0.4);
 }
 
+/* Copilot Setup & Voice Cloning Card */
+.copilot-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.copilot-intro h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.copilot-intro p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #cbd5e1;
+}
+
+.voice-clone-card {
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.voice-clone-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-clone-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #e9d5ff;
+}
+
+.voice-clone-status {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.voice-clone-status.ready {
+  color: #86efac;
+}
+
+.mini-btn {
+  border: 1px solid var(--border);
+  background: rgba(30, 41, 59, 0.7);
+  color: var(--muted);
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.voice-sample-script {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.5);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.clone-btn {
+  width: 100%;
+  height: 42px;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #7c3aed, #2563eb);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.clone-btn.recording {
+  background: linear-gradient(135deg, #dc2626, #ea580c);
+}
+
+.clone-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.voice-clone-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* Dialer */
 .phone-display-wrap {
   display: flex;
   align-items: center;
@@ -278,12 +386,6 @@ select:focus {
   justify-content: center;
   line-height: 1.05;
   cursor: pointer;
-  transition: transform 0.08s ease, background 0.15s ease;
-}
-
-.keypad button:active {
-  transform: scale(0.95);
-  background: rgba(56, 189, 248, 0.25);
 }
 
 .keypad button span {
@@ -347,23 +449,24 @@ select:focus {
   cursor: not-allowed;
 }
 
+/* Active In-Call Panel */
 .incall-panel {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .incall-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: 10px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
 }
 
 .incall-target {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
 }
 
@@ -391,20 +494,20 @@ select:focus {
 
 .call-timer {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--accent);
 }
 
 .transcript-feed {
   flex: 1;
-  min-height: 250px;
-  max-height: 46dvh;
+  min-height: 200px;
+  max-height: 40dvh;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 6px 2px;
+  gap: 8px;
+  padding: 4px 2px;
 }
 
 .transcript-empty {
@@ -415,17 +518,17 @@ select:focus {
 }
 
 .bubble {
-  max-width: 88%;
-  padding: 10px 12px;
-  border-radius: 16px;
+  max-width: 90%;
+  padding: 9px 12px;
+  border-radius: 15px;
   line-height: 1.45;
   word-break: break-word;
 }
 
 .bubble.outbound {
   align-self: flex-end;
-  background: rgba(37, 99, 235, 0.28);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(124, 58, 237, 0.28);
+  border: 1px solid rgba(167, 139, 250, 0.45);
   border-bottom-right-radius: 4px;
 }
 
@@ -439,19 +542,130 @@ select:focus {
 .bubble-tag {
   font-size: 10px;
   color: var(--muted);
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 
 .bubble-main {
-  font-size: 14px;
+  font-size: 14.5px;
   color: #fff;
 }
 
 .bubble-sub {
-  margin-top: 4px;
+  margin-top: 3px;
   font-size: 12px;
   color: #cbd5e1;
-  opacity: 0.85;
+  opacity: 0.88;
+}
+
+/* Copilot Bar (AI Insights + Tap-to-Speak + PTT) */
+.copilot-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.copilot-insight {
+  background: rgba(2, 6, 23, 0.6);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.insight-summary {
+  color: #bae6fd;
+  font-weight: 600;
+}
+
+.insight-warning {
+  margin-top: 4px;
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.reply-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reply-chip {
+  text-align: left;
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  background: rgba(30, 27, 75, 0.65);
+  color: #fff;
+  border-radius: 12px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: transform 0.08s ease, background 0.15s ease;
+}
+
+.reply-chip:active {
+  transform: scale(0.98);
+  background: rgba(124, 58, 237, 0.45);
+}
+
+.reply-chip-zh {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #e9d5ff;
+}
+
+.reply-chip-en {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  margin-top: 2px;
+}
+
+.speak-status {
+  font-size: 12px;
+  color: #fde68a;
+  text-align: center;
+}
+
+.ptt-btn {
+  width: 100%;
+  height: 52px;
+  border: none;
+  border-radius: 15px;
+  background: linear-gradient(135deg, #7c3aed, #2563eb);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  box-shadow: 0 6px 20px rgba(124, 58, 237, 0.35);
+}
+
+.ptt-btn.active {
+  background: linear-gradient(135deg, #dc2626, #ea580c);
+  transform: scale(0.98);
+}
+
+.type-speak-row {
+  display: flex;
+  gap: 8px;
+}
+
+.type-speak-row .text-input {
+  flex: 1;
+}
+
+.send-speak-btn {
+  border: none;
+  border-radius: 12px;
+  padding: 0 14px;
+  background: #0284c7;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 .mic-meter-wrap {
@@ -486,16 +700,16 @@ select:focus {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .ctrl-btn {
-  height: 52px;
-  border-radius: 16px;
+  height: 48px;
+  border-radius: 14px;
   border: 1px solid var(--border);
   background: rgba(30, 41, 59, 0.85);
   color: var(--text);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   display: flex;
   align-items: center;
@@ -514,7 +728,6 @@ select:focus {
   background: linear-gradient(135deg, #ef4444, #dc2626);
   border-color: transparent;
   color: #fff;
-  box-shadow: 0 8px 20px rgba(239, 68, 68, 0.35);
 }
 
 .hidden {

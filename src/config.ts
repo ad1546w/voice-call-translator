@@ -35,6 +35,11 @@ export interface AppConfig {
     phoneNumber: string;
     verifiedCallerId: string;
   };
+  elevenlabs: {
+    apiKey: string;
+    modelId: string;
+    defaultVoiceId: string;
+  };
 }
 
 function normalizeProvider(raw: string | undefined): AIProviderName {
@@ -94,6 +99,11 @@ export function loadConfig(): AppConfig {
       phoneNumber: (process.env.TWILIO_PHONE_NUMBER || '').trim(),
       verifiedCallerId: (process.env.TWILIO_VERIFIED_CALLER_ID || '').trim(),
     },
+    elevenlabs: {
+      apiKey: (process.env.ELEVENLABS_API_KEY || '').trim(),
+      modelId: (process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2').trim(),
+      defaultVoiceId: (process.env.ELEVENLABS_VOICE_ID || '').trim(),
+    },
   };
 }
 
@@ -122,6 +132,8 @@ export function getCapabilityStatus(config: AppConfig) {
       gemini: hasGemini,
     },
     geminiBackend: vertexReady ? 'vertex' : config.gemini.apiKey ? 'aistudio' : 'none',
+    voiceCloneReady: Boolean(config.elevenlabs.apiKey),
+    defaultClonedVoiceId: config.elevenlabs.defaultVoiceId,
     twilioReady: hasTwilio && !isPublicHostLocal,
     twilioCredentialsPresent: hasTwilio,
     defaultCallerId,

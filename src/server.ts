@@ -5,6 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
+import {
+  transcribeAndTranslateAudio,
+  translateTextForSpeak,
+} from './ai/copilotService.js';
+import {
+  cloneVoiceWithElevenLabs,
+  synthesizeSpeakForMe,
+} from './ai/voiceClone.js';
 import { getCapabilityStatus, hasVertexConfig, loadConfig } from './config.js';
 import { CallSession } from './call/callSession.js';
 import {
@@ -28,7 +36,7 @@ const config = loadConfig();
 const app = express();
 const sessions = new Map<string, CallSession>();
 
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: false }));
 
 // Enable CORS for native iOS/Android mobile clients
@@ -75,7 +83,110 @@ app.get('/api/twilio/caller-ids', async (req, res) => {
   });
 });
 
-// Create a new call session (either real PSTN phone call via Twilio or local Demo loopback)
+// Clone user's own voice from a 15-30s recording (ElevenLabs Instant Voice Cloning)
+app.post('/api/voice/clone', async (req, res) => {
+  try {
+    if (!isAuthorizedRequest(req.header('x-access-token'))) {
+      res.status(401).json({ error: '访问令牌错误，请检查 APP_ACCESS_TOKEN' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const audioBase64 = String(body.audioBase64 || '').trim();
+    const mimeType = String(body.mimeType || 'audio/webm').trim();
+    const name = body.name ? String(body.name) : undefined;
+
+    if (!audioBase64) {
+      res.status(400).json({ error: '缺少录音数据 audioBase64' });
+      return;
+    }
+
+    const result = await cloneVoiceWithElevenLabs({
+      config,
+      audioBase64,
+      mimeType,
+      name,
+    });
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: msg });
+  }
+});
+
+// Copilot "Speak For Me" (替我说): translate text or push-to-talk audio, then synthesize with cloned voice
+app.post('/api/copilot/speak', async (req, res) => {
+  try {
+    if (!isAuthorizedRequest(req.header('x-access-token'))) {
+      res.status(401).json({ error: '访问令牌错误，请检查 APP_ACCESS_TOKEN' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const sourceLanguage = String(body.sourceLanguage || 'zh-CN');
+    const targetLanguage = String(body.targetLanguage || 'en-US');
+    const voiceId = body.voiceId ? String(body.voiceId).trim() : undefined;
+    const alreadyTranslated = Boolean(body.alreadyTranslated);
+
+    let originalText = '';
+    let translatedText = '';
+
+    if (typeof body.audioBase64 === 'string' && body.audioBase64.trim()) {
+      const mimeType = String(body.mimeType || 'audio/webm');
+      const result = await transcribeAndTranslateAudio({
+        config,
+        audioBase64: body.audioBase64.trim(),
+        mimeType,
+        sourceLanguage,
+        targetLanguage,
+      });
+      originalText = result.originalText;
+      translatedText = result.translatedText;
+    } else if (typeof body.text === 'string' && body.text.trim()) {
+      if (alreadyTranslated) {
+        originalText = String(body.originalText || body.text).trim();
+        translatedText = body.text.trim();
+      } else {
+        const result = await translateTextForSpeak({
+          config,
+          text: body.text.trim(),
+          sourceLanguage,
+          targetLanguage,
+        });
+        originalText = result.originalText;
+        translatedText = result.translatedText;
+      }
+    } else {
+      res.status(400).json({ error: '请提供要说出的文字或录音' });
+      return;
+    }
+
+    if (!translatedText) {
+      res.status(400).json({ error: '未识别到清晰语音，请靠近麦克风重试' });
+      return;
+    }
+
+    const synth = await synthesizeSpeakForMe({
+      config,
+      text: translatedText,
+      voiceId,
+    });
+
+    res.json({
+      originalText,
+      translatedText,
+      audioBase64: synth.audioBase64,
+      mimeType: synth.mimeType,
+      usedClonedVoice: synth.usedClonedVoice,
+      engine: synth.engine,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: msg });
+  }
+});
+
+// Create a new call session (real PSTN phone call, local Demo loopback, or Lossless Copilot mode)
 app.post('/api/calls', async (req, res) => {
   try {
     if (!isAuthorizedRequest(req.header('x-access-token'))) {
@@ -84,7 +195,12 @@ app.post('/api/calls', async (req, res) => {
     }
 
     const body = req.body as Record<string, unknown>;
-    const mode: CallMode = body.mode === 'demo' ? 'demo' : 'phone';
+    const mode: CallMode =
+      body.mode === 'demo'
+        ? 'demo'
+        : body.mode === 'copilot'
+          ? 'copilot'
+          : 'phone';
     const provider: AIProviderName =
       body.provider === 'gemini' || body.provider === 'openai'
         ? body.provider
@@ -155,6 +271,8 @@ app.post('/api/calls', async (req, res) => {
         res.status(400).json({ error: msg });
         return;
       }
+    } else if (mode === 'copilot') {
+      session.setState('dialing', '正在初始化 Lossless 旁听与替我说...');
     } else {
       session.setState('dialing', '正在初始化本地同传测试...');
     }
@@ -267,6 +385,9 @@ server.listen(config.port, () => {
   console.log(`  OpenAI Realtime: ${caps.providers.openai ? 'READY' : 'NOT CONFIGURED'}`);
   console.log(
     `  Gemini Live    : ${caps.providers.gemini ? `READY (${caps.geminiBackend})` : 'NOT CONFIGURED'}`,
+  );
+  console.log(
+    `  Voice Cloning  : ${caps.voiceCloneReady ? 'READY (ElevenLabs)' : 'FALLBACK TTS (set ELEVENLABS_API_KEY to clone your voice)'}`,
   );
   console.log(`  Twilio PSTN    : ${caps.twilioReady ? 'READY' : 'NOT READY (Demo Mode available)'}`);
   console.log(`==================================================\n`);
