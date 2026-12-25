@@ -95,6 +95,7 @@ app.post('/api/voice/clone', async (req, res) => {
     const audioBase64 = String(body.audioBase64 || '').trim();
     const mimeType = String(body.mimeType || 'audio/webm').trim();
     const name = body.name ? String(body.name) : undefined;
+    const referenceText = body.referenceText ? String(body.referenceText) : undefined;
 
     if (!audioBase64) {
       res.status(400).json({ error: '缺少录音数据 audioBase64' });
@@ -106,6 +107,7 @@ app.post('/api/voice/clone', async (req, res) => {
       audioBase64,
       mimeType,
       name,
+      referenceText,
     });
     res.json(result);
   } catch (err) {
@@ -179,6 +181,7 @@ app.post('/api/copilot/speak', async (req, res) => {
       mimeType: synth.mimeType,
       usedClonedVoice: synth.usedClonedVoice,
       engine: synth.engine,
+      fallbackReason: synth.fallbackReason,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

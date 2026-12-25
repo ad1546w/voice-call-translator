@@ -281,11 +281,19 @@ async function toggleRecordCloneVoice() {
   }
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    // Capture clean, uncompressed studio-like voice without telephony DSP distortion
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
     const mimeType = pickSupportedRecorderMime();
     const chunks = [];
     const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType })
+      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 192000 })
       : new MediaRecorder(stream);
 
     state.cloneRecorder = recorder;
@@ -320,12 +328,15 @@ async function toggleRecordCloneVoice() {
 
       try {
         const audioBase64 = await blobToBase64(blob);
+        const sampleScriptText =
+          '你好，我正在录制我的声音样本，用来在国际通话中替我说流利的英文。今天天气很不错，希望一切沟通顺畅愉快。';
         const res = await fetch('/api/voice/clone', {
           method: 'POST',
           headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             audioBase64,
             mimeType: blob.type || 'audio/webm',
+            referenceText: sampleScriptText,
           }),
         });
         const data = await res.json();
@@ -373,16 +384,24 @@ function setSpeakStatus(text) {
   els.speakStatus.classList.remove('hidden');
 }
 
-function appendSpokenBubble(originalText, translatedText, usedClonedVoice) {
+function appendSpokenBubble(
+  originalText,
+  translatedText,
+  usedClonedVoice,
+  engine,
+  fallbackReason,
+) {
   els.transcriptEmpty.classList.add('hidden');
   const bubble = document.createElement('div');
   bubble.className = 'bubble outbound';
 
   const tag = document.createElement('div');
   tag.className = 'bubble-tag';
-  tag.textContent = usedClonedVoice
-    ? '🧬 替我说（我的克隆音色已外放）'
-    : '🔊 替我说（AI 语音已外放）';
+  if (usedClonedVoice) {
+    tag.textContent = `🧬 替我说（我的克隆音色 · ${engine}）`;
+  } else {
+    tag.textContent = `🔊 替我说（降级默认音色 · ${engine || 'fallback'}）`;
+  }
 
   const main = document.createElement('div');
   main.className = 'bubble-main';
@@ -396,6 +415,14 @@ function appendSpokenBubble(originalText, translatedText, usedClonedVoice) {
     sub.className = 'bubble-sub';
     sub.textContent = originalText;
     bubble.appendChild(sub);
+  }
+
+  if (fallbackReason) {
+    const warn = document.createElement('div');
+    warn.className = 'bubble-sub';
+    warn.style.color = '#fca5a5';
+    warn.textContent = `⚠️ 克隆引擎未生效原因：${fallbackReason}`;
+    bubble.appendChild(warn);
   }
 
   els.transcriptFeed.appendChild(bubble);
@@ -469,7 +496,13 @@ async function executeSpeakForMe(payload) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '替我说失败');
 
-    appendSpokenBubble(data.originalText, data.translatedText, data.usedClonedVoice);
+    appendSpokenBubble(
+      data.originalText,
+      data.translatedText,
+      data.usedClonedVoice,
+      data.engine,
+      data.fallbackReason,
+    );
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(
         JSON.stringify({

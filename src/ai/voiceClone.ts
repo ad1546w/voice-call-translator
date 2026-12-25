@@ -13,6 +13,7 @@ export interface SpeechSynthResult {
   mimeType: string;
   usedClonedVoice: boolean;
   engine: 'fishaudio' | 'elevenlabs' | 'openai-tts' | 'vertex-tts' | 'browser-fallback';
+  fallbackReason?: string;
 }
 
 /**
@@ -56,6 +57,7 @@ export async function cloneUserVoice(params: {
   audioBase64: string;
   mimeType: string;
   name?: string;
+  referenceText?: string;
 }): Promise<VoiceCloneResult> {
   if (params.config.fishAudio.apiKey) {
     return cloneVoiceWithFishAudio(params);
@@ -76,6 +78,7 @@ export async function cloneVoiceWithFishAudio(params: {
   audioBase64: string;
   mimeType: string;
   name?: string;
+  referenceText?: string;
 }): Promise<VoiceCloneResult> {
   const apiKey = params.config.fishAudio.apiKey;
   if (!apiKey) {
@@ -100,6 +103,9 @@ export async function cloneVoiceWithFishAudio(params: {
     new Blob([audioBytes], { type: params.mimeType || 'audio/webm' }),
     `sample.${ext}`,
   );
+  if (params.referenceText?.trim()) {
+    form.append('texts', params.referenceText.trim());
+  }
 
   const res = await fetch('https://api.fish.audio/model', {
     method: 'POST',
@@ -207,40 +213,57 @@ export async function synthesizeSpeakForMe(params: {
   voiceId?: string;
 }): Promise<SpeechSynthResult> {
   const { config, text } = params;
+  let fallbackReason = '';
 
-  // 1) Fish Audio Cloned Voice (s3-pro, open-source Fish Speech)
+  // 1) Fish Audio Cloned Voice (high-naturalness Fish Speech)
   if (config.fishAudio.apiKey) {
     const refId = (params.voiceId || config.fishAudio.defaultVoiceId || '').trim();
     const bodyPayload: Record<string, unknown> = {
       text,
       format: 'mp3',
-      latency: 'balanced',
+      mp3_bitrate: 192,
+      normalize: true,
+      latency: 'normal',
+      temperature: 0.7,
+      top_p: 0.7,
     };
     if (refId) {
       bodyPayload.reference_id = refId;
     }
 
-    const res = await fetch('https://api.fish.audio/v1/tts', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.fishAudio.apiKey}`,
-        'Content-Type': 'application/json',
-        model: config.fishAudio.model || 's3-pro',
-      },
-      body: JSON.stringify(bodyPayload),
-    });
+    const modelsToTry = Array.from(
+      new Set([config.fishAudio.model || 's3-pro', 's1', 'speech-1.6']),
+    );
 
-    if (res.ok) {
-      const arrayBuf = await res.arrayBuffer();
-      return {
-        audioBase64: Buffer.from(arrayBuf).toString('base64'),
-        mimeType: 'audio/mpeg',
-        usedClonedVoice: Boolean(refId),
-        engine: 'fishaudio',
-      };
+    for (const modelHeader of modelsToTry) {
+      const res = await fetch('https://api.fish.audio/v1/tts', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.fishAudio.apiKey}`,
+          'Content-Type': 'application/json',
+          model: modelHeader,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+
+      if (res.ok) {
+        const arrayBuf = await res.arrayBuffer();
+        return {
+          audioBase64: Buffer.from(arrayBuf).toString('base64'),
+          mimeType: 'audio/mpeg',
+          usedClonedVoice: Boolean(refId),
+          engine: 'fishaudio',
+        };
+      }
+
+      const errText = await res.text().catch(() => '');
+      fallbackReason = `Fish Audio (${modelHeader}) HTTP ${res.status}: ${errText.slice(0, 160)}`;
+      console.warn(`[VoiceClone] ${fallbackReason}`);
+      // Only retry alternate model names on 400/404; stop immediately on 401/402/403
+      if (res.status !== 400 && res.status !== 404) {
+        break;
+      }
     }
-    const errText = await res.text().catch(() => '');
-    console.warn(`[VoiceClone] Fish Audio TTS failed (${res.status}): ${errText}`);
   }
 
   // 2) ElevenLabs Cloned Voice
@@ -318,6 +341,7 @@ export async function synthesizeSpeakForMe(params: {
         mimeType: 'audio/wav',
         usedClonedVoice: false,
         engine: 'vertex-tts',
+        fallbackReason: fallbackReason || undefined,
       };
     }
   } catch (err) {
@@ -330,6 +354,7 @@ export async function synthesizeSpeakForMe(params: {
     mimeType: '',
     usedClonedVoice: false,
     engine: 'browser-fallback',
+    fallbackReason: fallbackReason || undefined,
   };
 }
 
