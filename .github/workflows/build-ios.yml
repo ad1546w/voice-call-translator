@@ -16,7 +16,7 @@ on:
 jobs:
   build-unsigned-ipa:
     name: Build iOS .ipa on macOS Runner
-    runs-on: macos-15
+    runs-on: macos-latest
     defaults:
       run:
         working-directory: mobile
