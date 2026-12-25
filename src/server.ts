@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { getCapabilityStatus, loadConfig } from './config.js';
+import { getCapabilityStatus, hasVertexConfig, loadConfig } from './config.js';
 import { CallSession } from './call/callSession.js';
 import {
   buildConnectStreamTwiml,
@@ -105,9 +105,9 @@ app.post('/api/calls', async (req, res) => {
       });
       return;
     }
-    if (provider === 'gemini' && !config.gemini.apiKey) {
+    if (provider === 'gemini' && !config.gemini.apiKey && !hasVertexConfig(config)) {
       res.status(400).json({
-        error: '未配置 GEMINI_API_KEY，请在项目根目录创建 .env 并填写 API Key',
+        error: '未配置 GEMINI_API_KEY 或 VERTEX_SERVICE_ACCOUNT_JSON，请检查环境变量配置',
       });
       return;
     }
@@ -265,7 +265,9 @@ server.listen(config.port, () => {
   console.log(`  Open in browser: http://localhost:${config.port}`);
   console.log(`  Public Host    : ${caps.publicHost}`);
   console.log(`  OpenAI Realtime: ${caps.providers.openai ? 'READY' : 'NOT CONFIGURED'}`);
-  console.log(`  Gemini Live    : ${caps.providers.gemini ? 'READY' : 'NOT CONFIGURED'}`);
+  console.log(
+    `  Gemini Live    : ${caps.providers.gemini ? `READY (${caps.geminiBackend})` : 'NOT CONFIGURED'}`,
+  );
   console.log(`  Twilio PSTN    : ${caps.twilioReady ? 'READY' : 'NOT READY (Demo Mode available)'}`);
   console.log(`==================================================\n`);
 

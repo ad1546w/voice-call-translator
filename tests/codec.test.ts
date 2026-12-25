@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import test from 'node:test';
 import {
   bufferToInt16,
@@ -10,6 +11,11 @@ import {
   ulawToPcm16,
 } from '../dist/audio/codec.js';
 import { buildInterpreterPrompt } from '../dist/ai/translator.js';
+import {
+  buildVertexModelResourceName,
+  createSignedServiceAccountJwt,
+  parseServiceAccountJson,
+} from '../dist/ai/vertexAuth.js';
 import { buildConnectStreamTwiml } from '../dist/call/twilioClient.js';
 
 test('G.711 mu-law roundtrip preserves sine wave shape with low quantization error', () => {
@@ -67,4 +73,48 @@ test('buildInterpreterPrompt resolves language names and enforces interpreter ru
   assert.match(prompt, /Mandarin Chinese/);
   assert.match(prompt, /English/);
   assert.match(prompt, /ONLY output/i);
+});
+
+test('Vertex AI service account JSON parsing (raw & base64), JWT signing, and resource path', () => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+
+  const rawJson = JSON.stringify({
+    client_email: 'voice-bot@my-gcp-proj.iam.gserviceaccount.com',
+    private_key: privateKey,
+    project_id: 'my-gcp-proj',
+  });
+
+  const parsedRaw = parseServiceAccountJson(rawJson);
+  assert.equal(parsedRaw.project_id, 'my-gcp-proj');
+
+  const parsedB64 = parseServiceAccountJson(
+    Buffer.from(rawJson, 'utf8').toString('base64'),
+  );
+  assert.equal(parsedB64.client_email, parsedRaw.client_email);
+
+  const jwt = createSignedServiceAccountJwt(parsedB64, 1700000000);
+  const parts = jwt.split('.');
+  assert.equal(parts.length, 3);
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const sig = Buffer.from(
+    parts[2].replace(/-/g, '+').replace(/_/g, '/'),
+    'base64',
+  );
+  assert.equal(verifier.verify(publicKey, sig), true);
+
+  assert.equal(
+    buildVertexModelResourceName({
+      projectId: 'my-gcp-proj',
+      location: 'us-central1',
+      modelId: 'gemini-live-2.5-flash-native-audio',
+    }),
+    'projects/my-gcp-proj/locations/us-central1/publishers/google/models/gemini-live-2.5-flash-native-audio',
+  );
 });

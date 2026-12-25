@@ -20,6 +20,14 @@ export interface AppConfig {
     model: string;
     voiceOutbound: string;
     voiceInbound: string;
+    vertex: {
+      serviceAccountJson: string;
+      accessToken: string;
+      projectId: string;
+      location: string;
+      model: string;
+      apiVersion: string;
+    };
   };
   twilio: {
     accountSid: string;
@@ -69,6 +77,16 @@ export function loadConfig(): AppConfig {
       ).trim(),
       voiceOutbound: (process.env.GEMINI_VOICE_OUTBOUND || 'Puck').trim(),
       voiceInbound: (process.env.GEMINI_VOICE_INBOUND || 'Aoede').trim(),
+      vertex: {
+        serviceAccountJson: (process.env.VERTEX_SERVICE_ACCOUNT_JSON || '').trim(),
+        accessToken: (process.env.VERTEX_ACCESS_TOKEN || '').trim(),
+        projectId: (process.env.VERTEX_PROJECT_ID || '').trim(),
+        location: (process.env.VERTEX_LOCATION || 'us-central1').trim(),
+        model: (
+          process.env.VERTEX_LIVE_MODEL || 'gemini-live-2.5-flash-native-audio'
+        ).trim(),
+        apiVersion: (process.env.VERTEX_API_VERSION || 'v1beta1').trim(),
+      },
     },
     twilio: {
       accountSid: (process.env.TWILIO_ACCOUNT_SID || '').trim(),
@@ -79,9 +97,15 @@ export function loadConfig(): AppConfig {
   };
 }
 
+export function hasVertexConfig(config: AppConfig): boolean {
+  const v = config.gemini.vertex;
+  return Boolean(v.serviceAccountJson || (v.accessToken && v.projectId));
+}
+
 export function getCapabilityStatus(config: AppConfig) {
   const hasOpenAI = Boolean(config.openai.apiKey);
-  const hasGemini = Boolean(config.gemini.apiKey);
+  const vertexReady = hasVertexConfig(config);
+  const hasGemini = Boolean(config.gemini.apiKey || vertexReady);
   const defaultCallerId =
     config.twilio.verifiedCallerId || config.twilio.phoneNumber;
   const hasTwilio = Boolean(
@@ -97,6 +121,7 @@ export function getCapabilityStatus(config: AppConfig) {
       openai: hasOpenAI,
       gemini: hasGemini,
     },
+    geminiBackend: vertexReady ? 'vertex' : config.gemini.apiKey ? 'aistudio' : 'none',
     twilioReady: hasTwilio && !isPublicHostLocal,
     twilioCredentialsPresent: hasTwilio,
     defaultCallerId,

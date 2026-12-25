@@ -17,6 +17,7 @@ export function createTranslator(params: {
     return new GeminiLiveTranslator({
       apiKey: config.gemini.apiKey,
       model: config.gemini.model,
+      vertex: config.gemini.vertex,
       proxyUrl: config.outboundProxy || undefined,
       direction,
       sourceLanguage,

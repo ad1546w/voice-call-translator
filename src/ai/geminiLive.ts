@@ -6,10 +6,25 @@ import {
   buildInterpreterPrompt,
   type TranslatorOptions,
 } from './translator.js';
+import {
+  buildVertexModelResourceName,
+  getVertexAccessToken,
+  parseServiceAccountJson,
+} from './vertexAuth.js';
+
+export interface VertexLiveOptions {
+  serviceAccountJson?: string;
+  accessToken?: string;
+  projectId?: string;
+  location: string;
+  model: string;
+  apiVersion: string;
+}
 
 export interface GeminiLiveConfig extends TranslatorOptions {
   apiKey: string;
   model: string;
+  vertex?: VertexLiveOptions;
   proxyUrl?: string;
 }
 
@@ -27,6 +42,7 @@ function parseRateFromMime(mimeType: string | undefined, fallback: number): numb
 export class GeminiLiveTranslator extends RealtimeTranslator {
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly vertex?: VertexLiveOptions;
   private readonly proxyUrl?: string;
   private ws: WebSocket | null = null;
   private inputTranscriptBuffer = '';
@@ -38,12 +54,64 @@ export class GeminiLiveTranslator extends RealtimeTranslator {
     this.model = config.model.startsWith('models/')
       ? config.model
       : `models/${config.model}`;
+    this.vertex = config.vertex;
     this.proxyUrl = config.proxyUrl;
   }
 
-  public async connect(): Promise<void> {
+  private async resolveConnectionTarget(): Promise<{
+    url: string;
+    setupModel: string;
+    headers?: Record<string, string>;
+  }> {
+    const v = this.vertex;
+    const useVertex = Boolean(
+      v && (v.serviceAccountJson || (v.accessToken && v.projectId)),
+    );
+
+    if (useVertex && v) {
+      let accessToken = v.accessToken || '';
+      let projectId = v.projectId || '';
+
+      if (v.serviceAccountJson) {
+        const creds = parseServiceAccountJson(v.serviceAccountJson);
+        if (!projectId && creds.project_id) {
+          projectId = creds.project_id;
+        }
+        if (!accessToken) {
+          accessToken = await getVertexAccessToken(creds);
+        }
+      }
+
+      if (!projectId) {
+        throw new Error(
+          'Vertex AI project ID missing: include project_id in VERTEX_SERVICE_ACCOUNT_JSON or set VERTEX_PROJECT_ID',
+        );
+      }
+
+      const location = v.location || 'us-central1';
+      const apiVersion = v.apiVersion || 'v1beta1';
+      const url =
+        `wss://${location}-aiplatform.googleapis.com/ws/` +
+        `google.cloud.aiplatform.${apiVersion}.LlmBidiService/BidiGenerateContent`;
+      const setupModel = buildVertexModelResourceName({
+        projectId,
+        location,
+        modelId: v.model || 'gemini-live-2.5-flash-native-audio',
+      });
+
+      return {
+        url,
+        setupModel,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      };
+    }
+
     if (!this.apiKey) {
-      throw new Error('GEMINI_API_KEY is not configured in .env');
+      throw new Error(
+        'Neither VERTEX_SERVICE_ACCOUNT_JSON nor GEMINI_API_KEY is configured',
+      );
     }
 
     const url =
@@ -51,7 +119,19 @@ export class GeminiLiveTranslator extends RealtimeTranslator {
       `google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent` +
       `?key=${encodeURIComponent(this.apiKey)}`;
 
+    return {
+      url,
+      setupModel: this.model,
+    };
+  }
+
+  public async connect(): Promise<void> {
+    const { url, setupModel, headers } = await this.resolveConnectionTarget();
+
     const wsOptions: WebSocket.ClientOptions = {};
+    if (headers) {
+      wsOptions.headers = headers;
+    }
     if (this.proxyUrl) {
       wsOptions.agent = new HttpsProxyAgent(this.proxyUrl);
     } else {
@@ -79,7 +159,7 @@ export class GeminiLiveTranslator extends RealtimeTranslator {
 
         const setupPayload = {
           setup: {
-            model: this.model,
+            model: setupModel,
             generationConfig: {
               responseModalities: ['AUDIO'],
               speechConfig: {
