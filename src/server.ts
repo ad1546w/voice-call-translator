@@ -10,7 +10,7 @@ import {
   translateTextForSpeak,
 } from './ai/copilotService.js';
 import {
-  cloneVoiceWithElevenLabs,
+  cloneUserVoice,
   synthesizeSpeakForMe,
 } from './ai/voiceClone.js';
 import { getCapabilityStatus, hasVertexConfig, loadConfig } from './config.js';
@@ -101,7 +101,7 @@ app.post('/api/voice/clone', async (req, res) => {
       return;
     }
 
-    const result = await cloneVoiceWithElevenLabs({
+    const result = await cloneUserVoice({
       config,
       audioBase64,
       mimeType,
@@ -387,7 +387,7 @@ server.listen(config.port, () => {
     `  Gemini Live    : ${caps.providers.gemini ? `READY (${caps.geminiBackend})` : 'NOT CONFIGURED'}`,
   );
   console.log(
-    `  Voice Cloning  : ${caps.voiceCloneReady ? 'READY (ElevenLabs)' : 'FALLBACK TTS (set ELEVENLABS_API_KEY to clone your voice)'}`,
+    `  Voice Cloning  : ${caps.voiceCloneReady ? `READY (${caps.voiceCloneProvider})` : 'FALLBACK TTS (set FISH_AUDIO_API_KEY to clone your voice)'}`,
   );
   console.log(`  Twilio PSTN    : ${caps.twilioReady ? 'READY' : 'NOT READY (Demo Mode available)'}`);
   console.log(`==================================================\n`);

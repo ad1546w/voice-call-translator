@@ -5,13 +5,14 @@ import { getVertexAccessToken, parseServiceAccountJson } from './vertexAuth.js';
 export interface VoiceCloneResult {
   voiceId: string;
   name: string;
+  provider: 'fishaudio' | 'elevenlabs';
 }
 
 export interface SpeechSynthResult {
   audioBase64: string;
   mimeType: string;
   usedClonedVoice: boolean;
-  engine: 'elevenlabs' | 'openai-tts' | 'vertex-tts' | 'browser-fallback';
+  engine: 'fishaudio' | 'elevenlabs' | 'openai-tts' | 'vertex-tts' | 'browser-fallback';
 }
 
 /**
@@ -47,6 +48,92 @@ function guessExtension(mimeType: string): string {
 }
 
 /**
+ * Clones the user's voice from a 15-30s recording.
+ * Automatically picks Fish Audio (preferred, pay-as-you-go / free tier) or ElevenLabs.
+ */
+export async function cloneUserVoice(params: {
+  config: AppConfig;
+  audioBase64: string;
+  mimeType: string;
+  name?: string;
+}): Promise<VoiceCloneResult> {
+  if (params.config.fishAudio.apiKey) {
+    return cloneVoiceWithFishAudio(params);
+  }
+  if (params.config.elevenlabs.apiKey) {
+    return cloneVoiceWithElevenLabs(params);
+  }
+  throw new Error(
+    '未配置 FISH_AUDIO_API_KEY（或 ELEVENLABS_API_KEY）。请先在云端环境变量填入 Fish Audio API Key。',
+  );
+}
+
+/**
+ * Creates a private instant voice model on Fish Audio (POST https://api.fish.audio/model).
+ */
+export async function cloneVoiceWithFishAudio(params: {
+  config: AppConfig;
+  audioBase64: string;
+  mimeType: string;
+  name?: string;
+}): Promise<VoiceCloneResult> {
+  const apiKey = params.config.fishAudio.apiKey;
+  if (!apiKey) {
+    throw new Error('未配置 FISH_AUDIO_API_KEY');
+  }
+
+  const audioBytes = Buffer.from(params.audioBase64, 'base64');
+  if (audioBytes.byteLength < 1000) {
+    throw new Error('录制的声音样本太短，请录制 15-25 秒清晰说话音频');
+  }
+
+  const ext = guessExtension(params.mimeType || 'audio/webm');
+  const voiceName = params.name?.trim() || `LinguaCall-MyVoice-${Date.now().toString().slice(-4)}`;
+  const form = new FormData();
+  form.append('type', 'tts');
+  form.append('title', voiceName);
+  form.append('train_mode', 'fast');
+  form.append('visibility', 'private');
+  form.append('enhance_audio_quality', 'true');
+  form.append(
+    'voices',
+    new Blob([audioBytes], { type: params.mimeType || 'audio/webm' }),
+    `sample.${ext}`,
+  );
+
+  const res = await fetch('https://api.fish.audio/model', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: form,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const modelId =
+    typeof data._id === 'string'
+      ? data._id
+      : typeof data.id === 'string'
+        ? data.id
+        : '';
+
+  if (!res.ok || !modelId) {
+    const errMsg = data.message
+      ? String(data.message)
+      : data.detail
+        ? JSON.stringify(data.detail)
+        : JSON.stringify(data);
+    throw new Error(`Fish Audio 声音克隆失败 (HTTP ${res.status}): ${errMsg}`);
+  }
+
+  return {
+    voiceId: modelId,
+    name: voiceName,
+    provider: 'fishaudio',
+  };
+}
+
+/**
  * Creates an Instant Voice Clone on ElevenLabs from a 15-30s user voice recording.
  */
 export async function cloneVoiceWithElevenLabs(params: {
@@ -58,7 +145,7 @@ export async function cloneVoiceWithElevenLabs(params: {
   const apiKey = params.config.elevenlabs.apiKey;
   if (!apiKey) {
     throw new Error(
-      '未配置 ELEVENLABS_API_KEY。请在云端环境变量中填入 ElevenLabs API Key 以启用真人声纹克隆。',
+      '未配置 ELEVENLABS_API_KEY。请在云端环境变量中填入 API Key 以启用声纹克隆。',
     );
   }
 
@@ -102,15 +189,17 @@ export async function cloneVoiceWithElevenLabs(params: {
   return {
     voiceId: data.voice_id,
     name: voiceName,
+    provider: 'elevenlabs',
   };
 }
 
 /**
  * Synthesizes spoken audio for "Speak For Me" (替我说):
- * 1) ElevenLabs cloned voice (if ELEVENLABS_API_KEY + voiceId available)
- * 2) OpenAI TTS (if OPENAI_API_KEY available)
- * 3) Vertex AI / Gemini TTS (if Vertex or Gemini key available)
- * 4) Graceful browser SpeechSynthesis fallback
+ * 1) Fish Audio cloned voice (if FISH_AUDIO_API_KEY + reference_id available)
+ * 2) ElevenLabs cloned voice (if ELEVENLABS_API_KEY + voiceId available)
+ * 3) OpenAI TTS (if OPENAI_API_KEY available)
+ * 4) Vertex AI / Gemini TTS (if Vertex or Gemini key available)
+ * 5) Graceful browser SpeechSynthesis fallback
  */
 export async function synthesizeSpeakForMe(params: {
   config: AppConfig;
@@ -118,11 +207,46 @@ export async function synthesizeSpeakForMe(params: {
   voiceId?: string;
 }): Promise<SpeechSynthResult> {
   const { config, text } = params;
-  const effectiveVoiceId = (params.voiceId || config.elevenlabs.defaultVoiceId || '').trim();
 
-  // 1) ElevenLabs Cloned Voice (Best quality + true user voice cloning across languages)
-  if (config.elevenlabs.apiKey && effectiveVoiceId) {
-    const endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(effectiveVoiceId)}?output_format=mp3_44100_128`;
+  // 1) Fish Audio Cloned Voice (s3-pro, open-source Fish Speech)
+  if (config.fishAudio.apiKey) {
+    const refId = (params.voiceId || config.fishAudio.defaultVoiceId || '').trim();
+    const bodyPayload: Record<string, unknown> = {
+      text,
+      format: 'mp3',
+      latency: 'balanced',
+    };
+    if (refId) {
+      bodyPayload.reference_id = refId;
+    }
+
+    const res = await fetch('https://api.fish.audio/v1/tts', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.fishAudio.apiKey}`,
+        'Content-Type': 'application/json',
+        model: config.fishAudio.model || 's3-pro',
+      },
+      body: JSON.stringify(bodyPayload),
+    });
+
+    if (res.ok) {
+      const arrayBuf = await res.arrayBuffer();
+      return {
+        audioBase64: Buffer.from(arrayBuf).toString('base64'),
+        mimeType: 'audio/mpeg',
+        usedClonedVoice: Boolean(refId),
+        engine: 'fishaudio',
+      };
+    }
+    const errText = await res.text().catch(() => '');
+    console.warn(`[VoiceClone] Fish Audio TTS failed (${res.status}): ${errText}`);
+  }
+
+  // 2) ElevenLabs Cloned Voice
+  const elevenVoiceId = (params.voiceId || config.elevenlabs.defaultVoiceId || '').trim();
+  if (config.elevenlabs.apiKey && elevenVoiceId) {
+    const endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(elevenVoiceId)}?output_format=mp3_44100_128`;
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -155,7 +279,7 @@ export async function synthesizeSpeakForMe(params: {
     console.warn(`[VoiceClone] ElevenLabs TTS failed (${res.status}): ${errText}`);
   }
 
-  // 2) OpenAI TTS fallback
+  // 3) OpenAI TTS fallback
   if (config.openai.apiKey) {
     try {
       const res = await fetch('https://api.openai.com/v1/audio/speech', {
@@ -185,7 +309,7 @@ export async function synthesizeSpeakForMe(params: {
     }
   }
 
-  // 3) Vertex AI / Gemini TTS fallback (returns 24kHz PCM wrapped as WAV)
+  // 4) Vertex AI / Gemini TTS fallback (returns 24kHz PCM wrapped as WAV)
   try {
     const wavBase64 = await synthesizeWithGeminiTts(config, text);
     if (wavBase64) {
@@ -200,7 +324,7 @@ export async function synthesizeSpeakForMe(params: {
     console.warn('[VoiceClone] Gemini/Vertex TTS fallback failed:', err);
   }
 
-  // 4) Client-side Web Speech API fallback (zero failure guarantee)
+  // 5) Client-side Web Speech API fallback (zero failure guarantee)
   return {
     audioBase64: '',
     mimeType: '',

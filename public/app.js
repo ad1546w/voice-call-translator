@@ -131,25 +131,31 @@ function updateVoiceCloneUI() {
   const effectiveVoiceId =
     state.clonedVoiceId || state.config?.defaultClonedVoiceId || '';
   const cloneReady = Boolean(state.config?.voiceCloneReady);
+  const providerLabel =
+    state.config?.voiceCloneProvider === 'fishaudio'
+      ? 'Fish Audio'
+      : state.config?.voiceCloneProvider === 'elevenlabs'
+        ? 'ElevenLabs'
+        : '';
 
   if (effectiveVoiceId && cloneReady) {
-    els.voiceCloneStatus.textContent = `✅ 已启用你的专属克隆音色 (${state.clonedVoiceName || effectiveVoiceId.slice(0, 8)})`;
+    els.voiceCloneStatus.textContent = `✅ 已启用你的专属克隆音色 · ${providerLabel} (${state.clonedVoiceName || effectiveVoiceId.slice(0, 8)})`;
     els.voiceCloneStatus.classList.add('ready');
     els.clearVoiceBtn.classList.remove('hidden');
     els.voiceCloneHint.textContent =
-      '点击「替我说」或按住说中文时，将直接用你的真实声音说地道外语。';
+      '点击「替我说」或按住说中文时，将直接用你自己的真实声音说地道外语。';
   } else if (cloneReady) {
-    els.voiceCloneStatus.textContent = 'ElevenLabs 声音克隆已就绪，请录制 20 秒声音';
+    els.voiceCloneStatus.textContent = `${providerLabel} 声音克隆已就绪，请录制 20 秒声音`;
     els.voiceCloneStatus.classList.remove('ready');
     els.clearVoiceBtn.classList.add('hidden');
     els.voiceCloneHint.textContent =
-      '在安静环境中自然朗读上方示例 15-25 秒，即可克隆出你的跨语种声纹。';
+      '在安静环境中自然朗读上方示例 15-25 秒，即可免费克隆出你的跨语种声纹。';
   } else {
-    els.voiceCloneStatus.textContent = '当前使用默认 AI 声线（未配置 ELEVENLABS_API_KEY）';
+    els.voiceCloneStatus.textContent = '当前使用 Vertex AI 默认声线（未配置 FISH_AUDIO_API_KEY）';
     els.voiceCloneStatus.classList.remove('ready');
     els.clearVoiceBtn.classList.add('hidden');
     els.voiceCloneHint.textContent =
-      '现在即可直接使用「旁听字幕 + 替我说」；在 Render 添加 ELEVENLABS_API_KEY 后即可开启 20 秒克隆你自己的声音！';
+      '现在即可直接使用「旁听字幕 + 替我说」；在 Render 添加免费注册的 FISH_AUDIO_API_KEY 后即可开启 20 秒克隆你自己的声音！';
   }
 }
 
@@ -232,7 +238,8 @@ async function loadServerConfig() {
       pills.push('<span class="pill pill-ok">OpenAI 就绪</span>');
     }
     if (cfg.voiceCloneReady) {
-      pills.push('<span class="pill pill-ok">声纹克隆就绪</span>');
+      const label = cfg.voiceCloneProvider === 'fishaudio' ? 'Fish Audio 声纹' : '声纹克隆';
+      pills.push(`<span class="pill pill-ok">${label}就绪</span>`);
     }
     if (cfg.twilioReady) {
       pills.push('<span class="pill pill-ok">Twilio 就绪</span>');
@@ -262,7 +269,7 @@ async function loadServerConfig() {
 async function toggleRecordCloneVoice() {
   if (!state.config?.voiceCloneReady) {
     showNotice(
-      '请先在 Render 环境变量里添加 ELEVENLABS_API_KEY（可去 elevenlabs.io 免费注册获取），保存重启后即可 20 秒克隆你自己的声音！',
+      '请先去 fish.audio 免费注册并复制 API Key，填到 Render 环境变量 FISH_AUDIO_API_KEY 里，保存重启后即可 20 秒克隆你自己的声音！',
       false,
     );
     return;

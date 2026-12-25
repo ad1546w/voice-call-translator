@@ -40,6 +40,11 @@ export interface AppConfig {
     modelId: string;
     defaultVoiceId: string;
   };
+  fishAudio: {
+    apiKey: string;
+    model: string;
+    defaultVoiceId: string;
+  };
 }
 
 function normalizeProvider(raw: string | undefined): AIProviderName {
@@ -104,6 +109,11 @@ export function loadConfig(): AppConfig {
       modelId: (process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2').trim(),
       defaultVoiceId: (process.env.ELEVENLABS_VOICE_ID || '').trim(),
     },
+    fishAudio: {
+      apiKey: (process.env.FISH_AUDIO_API_KEY || '').trim(),
+      model: (process.env.FISH_AUDIO_MODEL || 's3-pro').trim(),
+      defaultVoiceId: (process.env.FISH_AUDIO_VOICE_ID || '').trim(),
+    },
   };
 }
 
@@ -125,6 +135,15 @@ export function getCapabilityStatus(config: AppConfig) {
     config.publicHost.startsWith('localhost') ||
     config.publicHost.startsWith('127.0.0.1');
 
+  const voiceCloneProvider = config.fishAudio.apiKey
+    ? 'fishaudio'
+    : config.elevenlabs.apiKey
+      ? 'elevenlabs'
+      : 'none';
+  const defaultClonedVoiceId = config.fishAudio.apiKey
+    ? config.fishAudio.defaultVoiceId
+    : config.elevenlabs.defaultVoiceId;
+
   return {
     defaultProvider: config.aiProvider,
     providers: {
@@ -132,8 +151,9 @@ export function getCapabilityStatus(config: AppConfig) {
       gemini: hasGemini,
     },
     geminiBackend: vertexReady ? 'vertex' : config.gemini.apiKey ? 'aistudio' : 'none',
-    voiceCloneReady: Boolean(config.elevenlabs.apiKey),
-    defaultClonedVoiceId: config.elevenlabs.defaultVoiceId,
+    voiceCloneReady: voiceCloneProvider !== 'none',
+    voiceCloneProvider,
+    defaultClonedVoiceId,
     twilioReady: hasTwilio && !isPublicHostLocal,
     twilioCredentialsPresent: hasTwilio,
     defaultCallerId,
