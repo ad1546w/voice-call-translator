@@ -48,7 +48,7 @@ export class GeminiLiveTranslator extends RealtimeTranslator {
 
     const url =
       `wss://generativelanguage.googleapis.com/ws/` +
-      `google.ai.generativelanguage.v1beta.BidiGenerateContent` +
+      `google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent` +
       `?key=${encodeURIComponent(this.apiKey)}`;
 
     const wsOptions: WebSocket.ClientOptions = {};
