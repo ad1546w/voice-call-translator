@@ -232,7 +232,7 @@ export async function synthesizeSpeakForMe(params: {
     }
 
     const modelsToTry = Array.from(
-      new Set([config.fishAudio.model || 's3-pro', 's1', 'speech-1.6']),
+      new Set([config.fishAudio.model || 's2.1-pro-free', 's2.1-pro-free', 's1']),
     );
 
     for (const modelHeader of modelsToTry) {
@@ -257,10 +257,10 @@ export async function synthesizeSpeakForMe(params: {
       }
 
       const errText = await res.text().catch(() => '');
-      fallbackReason = `Fish Audio (${modelHeader}) HTTP ${res.status}: ${errText.slice(0, 160)}`;
+      fallbackReason = `Fish Audio (${modelHeader}) HTTP ${res.status}: ${errText.slice(0, 180)}`;
       console.warn(`[VoiceClone] ${fallbackReason}`);
-      // Only retry alternate model names on 400/404; stop immediately on 401/402/403
-      if (res.status !== 400 && res.status !== 404) {
+      // Retry fallback models on 400/402/404; stop immediately on 401/403 auth errors
+      if (res.status !== 400 && res.status !== 402 && res.status !== 404) {
         break;
       }
     }

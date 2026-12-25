@@ -111,7 +111,7 @@ export function loadConfig(): AppConfig {
     },
     fishAudio: {
       apiKey: (process.env.FISH_AUDIO_API_KEY || '').trim(),
-      model: (process.env.FISH_AUDIO_MODEL || 's3-pro').trim(),
+      model: (process.env.FISH_AUDIO_MODEL || 's2.1-pro-free').trim(),
       defaultVoiceId: (process.env.FISH_AUDIO_VOICE_ID || '').trim(),
     },
   };
